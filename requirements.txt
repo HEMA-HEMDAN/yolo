@@ -1,0 +1,8 @@
+absl-py==2.5.1
+flatbuffers==25.12.19
+mediapipe==1.4.0
+numpy==2.5.4
+opencv-python==5.1.0.95
+python-xlib==0.33
+sounddevice==0.5.6
+ultralytics==8.4.234
