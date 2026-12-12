@@ -14,6 +14,7 @@ class HandObservation:
     landmarks: Sequence[Any]
     gesture: str
     gesture_confidence: float
+    world_landmarks: Sequence[Any] | None = None
 
 
 @dataclass(slots=True)
@@ -106,6 +107,7 @@ class HandGestureRecognizer:
                     landmarks=landmarks,
                     gesture=stable_gesture,
                     gesture_confidence=stable_score,
+                    world_landmarks=None,
                 )
             )
 
@@ -220,7 +222,7 @@ class HandGestureRecognizer:
             )
         cv2.putText(
             image_bgr,
-            "1: YOLO  2: Hands  3: Air Mouse  Q / Esc: Exit",
+            "1: YOLO  2: Hands  3: Air Mouse  4: Objects  Q / Esc: Exit",
             (12, height - 12),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,

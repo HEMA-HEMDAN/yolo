@@ -11,6 +11,7 @@ one processing loop for all experiments.
 | `1` | YOLO tracking | Detects and tracks objects with the pretrained YOLO11n model. |
 | `2` | Hand tracking | Tracks up to two hands, draws the 21-point skeleton, and recognizes gestures. |
 | `3` | Air Mouse | Uses the index fingertip to control the desktop cursor and pinches to click. |
+| `4` | Virtual objects | Manipulates shaded low-poly 3D objects using single- and two-hand pinches. |
 | `Q` / `Esc` | Quit | Closes the webcam and application resources. |
 
 Air Mouse starts **INACTIVE**. In experiment 3, press `Space` to enable or
@@ -21,6 +22,22 @@ preferred when both hands are visible.
 
 To prefer the left hand, change `preferred_hand` in `AIR_MOUSE_CONFIG` in
 [`index.py`](./index.py).
+
+### Virtual object controls
+
+- Pinch thumb and index finger to grab an object under the pinch point.
+- Move the pinched hand to drag; rotate your palm to rotate the object.
+- Pinch with both hands to translate, scale, and rotate the selected object.
+- Release the pinch to let the object coast briefly.
+- Press `Space` to pause/resume interaction.
+- Press `N` to add a primitive, `Tab` to cycle selection, `R` to reset the
+  selected object, `C` to reset the scene, and `Delete` to remove the selected
+  object. Press `H` to show/hide the help line.
+
+The objects are rendered as 3D meshes with perspective, shading, and depth-aware
+selection over the webcam image. Hand position controls an approximate virtual
+interaction plane; this is **not** room-aware augmented reality or physical
+depth tracking.
 
 ## Requirements
 
@@ -86,7 +103,12 @@ python -m unittest -v test_hand_tracking test_air_mouse
 ```
 
 Air Mouse tests use a mocked mouse controller and do not move or click the
-desktop.
+desktop. Renderer and interaction tests use synthetic meshes and landmarks and
+do not require webcam access. Run the full project suite with:
+
+```bash
+python -m unittest -v
+```
 
 ## Model and dependency notes
 

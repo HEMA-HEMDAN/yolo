@@ -2,10 +2,12 @@ from pathlib import Path
 import time
 
 import cv2
+import numpy as np
 from ultralytics import YOLO
 
 from air_mouse import AirMouse, AirMouseConfig
 from hand_tracking import HandGestureRecognizer
+from virtual_objects import ManipulationState, ObjectInteraction, Scene, VirtualCamera
 
 
 AIR_MOUSE_CONFIG = AirMouseConfig(preferred_hand="Right")
@@ -30,10 +32,14 @@ def main() -> int:
     hand_error = None
     air_mouse = None
     air_mouse_error = None
+    object_scene = None
+    object_interaction = None
+    show_object_help = True
     mode = "yolo"
     fps = 0.0
     fps_frames = 0
     fps_started = time.perf_counter()
+    last_frame_time = fps_started
 
     def initialize_hand_recognizer() -> None:
         nonlocal hand_recognizer, hand_error
@@ -66,6 +72,8 @@ def main() -> int:
                 fps = fps_frames / elapsed
                 fps_frames = 0
                 fps_started = time.perf_counter()
+            delta_time = time.perf_counter() - last_frame_time
+            last_frame_time = time.perf_counter()
 
             if mode == "yolo":
                 results = model.track(
@@ -77,7 +85,7 @@ def main() -> int:
                 output = results[0].plot()
                 cv2.putText(
                     output,
-                    f"YOLO  |  FPS {fps:.1f}  |  1: YOLO  2: Hands  3: Air Mouse  Q: Exit",
+                    f"YOLO  |  FPS {fps:.1f}  |  1: YOLO  2: Hands  3: Air Mouse  4: Objects  Q: Exit",
                     (12, 26),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.65,
@@ -85,10 +93,51 @@ def main() -> int:
                     2,
                     cv2.LINE_AA,
                 )
-            elif mode in ("hands", "air_mouse") and hand_recognizer is not None:
+            elif (
+                mode in ("hands", "air_mouse", "virtual_objects")
+                and hand_recognizer is not None
+            ):
                 tracking_frame = hand_recognizer.detect(frame)
                 if mode == "hands":
                     output = hand_recognizer.render(tracking_frame, fps)
+                elif mode == "virtual_objects" and object_scene and object_interaction:
+                    object_interaction.update(
+                        tracking_frame.hands,
+                        delta_time,
+                        now=time.perf_counter(),
+                    )
+                    object_scene.render(tracking_frame.image)
+                    selected = object_scene.selected
+                    if selected is None:
+                        selected_text = "Selected: none"
+                    else:
+                        selected_text = (
+                            f"Selected: {selected.object_type}"
+                            f" ({selected.object_id})"
+                            f"  scale {selected.scale:.2f}"
+                            f"  rot {np.degrees(selected.rotation).round().astype(int).tolist()}"
+                        )
+                    status_lines = [
+                        f"MODE 4: {object_interaction.state.value}"
+                        f"  |  {'PAUSED' if object_interaction.paused else 'INTERACTION READY'}",
+                        selected_text,
+                    ]
+                    output = hand_recognizer.render(
+                        tracking_frame,
+                        fps,
+                        status_lines,
+                    )
+                    if show_object_help:
+                        cv2.putText(
+                            output,
+                            "Pinch: grab/move/throw  |  Two pinches: move/scale/rotate",
+                            (12, output.shape[0] - 38),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.48,
+                            (220, 245, 255),
+                            1,
+                            cv2.LINE_AA,
+                        )
                 elif air_mouse is not None:
                     status = air_mouse.update(tracking_frame.hands)
                     cursor = (
@@ -136,20 +185,33 @@ def main() -> int:
                 )
 
             cv2.imshow("AI Vision Playground", output)
-            key = cv2.waitKey(1) & 0xFF
+            raw_key = cv2.waitKeyEx(1)
+            key = raw_key & 0xFF
             if key in (ord("q"), ord("Q"), 27):
                 break
-            if key in (ord("1"), ord("2"), ord("3")):
+            if key in (ord("1"), ord("2"), ord("3"), ord("4")):
                 target_mode = {
                     ord("1"): "yolo",
                     ord("2"): "hands",
                     ord("3"): "air_mouse",
+                    ord("4"): "virtual_objects",
                 }[key]
                 if mode == "air_mouse" and target_mode != "air_mouse" and air_mouse:
                     air_mouse.set_enabled(False)
+                if (
+                    mode == "virtual_objects"
+                    and target_mode != "virtual_objects"
+                    and object_interaction is not None
+                ):
+                    object_interaction.cancel()
                 mode = target_mode
                 if mode in ("hands", "air_mouse"):
                     initialize_hand_recognizer()
+                elif mode == "virtual_objects":
+                    initialize_hand_recognizer()
+                    if hand_recognizer is not None and object_scene is None:
+                        object_scene = Scene(VirtualCamera())
+                        object_interaction = ObjectInteraction(object_scene)
                 if mode == "air_mouse" and air_mouse is None and air_mouse_error is None:
                     try:
                         air_mouse = AirMouse.create_for_x11(AIR_MOUSE_CONFIG)
@@ -158,19 +220,46 @@ def main() -> int:
                         print(f"Could not initialize Air Mouse: {error}")
             elif key == ord(" ") and mode == "air_mouse" and air_mouse is not None:
                 air_mouse.set_enabled(not air_mouse.enabled)
+            elif key == ord(" ") and mode == "virtual_objects" and object_interaction:
+                object_interaction.set_paused(not object_interaction.paused)
+            elif mode == "virtual_objects" and object_scene and object_interaction:
+                if key in (ord("n"), ord("N")):
+                    object_interaction.cancel()
+                    obj = object_scene.create_next_object()
+                    object_scene.select_object(obj.object_id)
+                elif key == 9:
+                    object_interaction.cancel()
+                    object_scene.cycle_selection()
+                elif key in (ord("r"), ord("R")):
+                    object_interaction.cancel()
+                    object_scene.reset_selected()
+                elif key in (ord("c"), ord("C")):
+                    object_interaction.cancel()
+                    object_scene.reset_scene()
+                elif raw_key >= 0 and (
+                    key == 127 or raw_key in (65535, 3014656)
+                ):
+                    object_interaction.cancel()
+                    object_scene.remove_selected()
+                elif key in (ord("h"), ord("H")):
+                    show_object_help = not show_object_help
     finally:
         try:
-            if air_mouse is not None:
-                air_mouse.close()
+            if object_interaction is not None:
+                object_interaction.cancel()
         finally:
             try:
-                if hand_recognizer is not None:
-                    hand_recognizer.close()
+                if air_mouse is not None:
+                    air_mouse.close()
             finally:
                 try:
-                    cap.release()
+                    if hand_recognizer is not None:
+                        hand_recognizer.close()
                 finally:
-                    cv2.destroyAllWindows()
+                    try:
+                        cap.release()
+                    finally:
+                        cv2.destroyAllWindows()
 
     return 0
 
