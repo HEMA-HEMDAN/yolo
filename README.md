@@ -12,7 +12,9 @@ one processing loop for all experiments.
 | `2` | Hand tracking | Tracks up to two hands, draws the 21-point skeleton, and recognizes gestures. |
 | `3` | Air Mouse | Uses the index fingertip to control the desktop cursor and pinches to click. |
 | `4` | Virtual objects | Manipulates shaded low-poly 3D objects using single- and two-hand pinches. |
-| `Q` / `Esc` | Quit | Closes the webcam and application resources. |
+| `5` | Virtual House | Explores a low-poly house with keyboard/mouse controls and hand interactions. |
+| `Q` | Quit | Closes the webcam and application resources. |
+| `Esc` | Leave Virtual House | Returns to YOLO from mode 5; in other modes it quits. |
 
 Air Mouse starts **INACTIVE**. In experiment 3, press `Space` to enable or
 disable cursor control. An open pinch between thumb and index finger left-clicks;
@@ -49,11 +51,30 @@ selection over the webcam image. Hand position controls an approximate virtual
 interaction plane; this is **not** room-aware augmented reality or physical
 depth tracking.
 
+### Virtual House controls
+
+Mode `5` opens a separate Panda3D window. The webcam remains active only for
+MediaPipe processing; its image is never shown in the house.
+
+- `W`, `A`, `S`, `D`: move; mouse: look; `Shift`: sprint; `Space`: jump.
+- `C`: toggle ceilings; `1`-`4`: switch experiment; `Esc`: return to YOLO;
+  `Q`: quit.
+- Point to highlight a nearby object and pinch to grab/move/drop it. Throwing
+  uses recent mapped hand motion.
+- Pinch doors to open/close them and pinch the marked switches to toggle room
+  lights or the television. The kitchen drawer also opens/closes on pinch.
+
+The hand interaction volume uses a smoothed, camera-relative plane and a
+clamped depth heuristic. It is not calibrated metric depth. Virtual House
+shares the application's webcam and MediaPipe recognizer, with a latest-frame
+worker so inference does not block Panda3D's update loop.
+
 ## Requirements
 
 - Ubuntu desktop with an X11 session for Air Mouse. Wayland does not permit the
   global cursor input used by this experiment.
 - Python 3.12 (the version used to validate this project).
+- Panda3D 1.10.16 for the Virtual House renderer.
 - A webcam available as camera index `0`.
 - The model files in this repository:
   - `yolo11n.pt`

@@ -8,13 +8,12 @@ from ultralytics import YOLO
 from air_mouse import AirMouse, AirMouseConfig
 from hand_tracking import HandGestureRecognizer
 from virtual_objects import (
-    GameMode,
-    ManipulationState,
     ObjectInteraction,
     PowerType,
     Scene,
     VirtualCamera,
 )
+from virtual_house import AsyncHandTracker, create_virtual_house
 
 
 AIR_MOUSE_CONFIG = AirMouseConfig(preferred_hand="Right")
@@ -41,6 +40,9 @@ def main() -> int:
     air_mouse_error = None
     object_scene = None
     object_interaction = None
+    virtual_house = None
+    house_tracker = None
+    house_error = None
     show_object_help = True
     mode = "yolo"
     fps = 0.0
@@ -66,6 +68,41 @@ def main() -> int:
             hand_error = error
             print(f"Could not initialize hand tracking: {error}")
 
+    def close_virtual_house() -> None:
+        nonlocal virtual_house, house_tracker
+        try:
+            if house_tracker is not None:
+                house_tracker.close()
+        finally:
+            house_tracker = None
+            if virtual_house is not None:
+                virtual_house.close()
+            virtual_house = None
+
+    def initialize_virtual_house() -> None:
+        nonlocal virtual_house, house_tracker, house_error
+        if virtual_house is not None or house_error is not None:
+            return
+        initialize_hand_recognizer()
+        if hand_recognizer is None:
+            house_error = hand_error or RuntimeError("Hand tracking is unavailable.")
+            return
+        try:
+            virtual_house = create_virtual_house()
+            house_tracker = AsyncHandTracker(hand_recognizer)
+            house_tracker.start()
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            try:
+                if house_tracker is not None:
+                    house_tracker.close()
+            finally:
+                house_tracker = None
+                if virtual_house is not None:
+                    virtual_house.close()
+                    virtual_house = None
+            house_error = error
+            print(f"Could not initialize Virtual House: {error}")
+
     try:
         while True:
             success, frame = cap.read()
@@ -82,7 +119,61 @@ def main() -> int:
             delta_time = time.perf_counter() - last_frame_time
             last_frame_time = time.perf_counter()
 
-            if mode == "yolo":
+            if mode == "virtual_house":
+                output = np.zeros_like(frame)
+                if virtual_house is not None and house_tracker is not None:
+                    house_tracker.submit(frame)
+                    virtual_house.update(house_tracker.hands, delta_time)
+                    virtual_house.step()
+                    if virtual_house.exit_requested:
+                        target_mode = virtual_house.requested_mode or "yolo"
+                        quit_requested = virtual_house.quit_requested
+                        close_virtual_house()
+                        if quit_requested:
+                            break
+                        mode = target_mode
+                        house_error = None
+                        if mode in ("hands", "air_mouse"):
+                            initialize_hand_recognizer()
+                        elif mode == "virtual_objects":
+                            initialize_hand_recognizer()
+                            if hand_recognizer is not None and object_scene is None:
+                                object_scene = Scene(VirtualCamera())
+                                object_interaction = ObjectInteraction(object_scene)
+                        if mode == "air_mouse" and air_mouse is None and air_mouse_error is None:
+                            try:
+                                air_mouse = AirMouse.create_for_x11(AIR_MOUSE_CONFIG)
+                            except (ImportError, RuntimeError, ValueError, OSError) as error:
+                                air_mouse_error = error
+                                print(f"Could not initialize Air Mouse: {error}")
+                else:
+                    message = (
+                        f"Virtual House unavailable: {house_error}"
+                        if house_error is not None
+                        else "Virtual House initializing"
+                    )
+                    cv2.putText(
+                        output,
+                        message,
+                        (12, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        (0, 0, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
+                if mode == "virtual_house":
+                    cv2.putText(
+                        output,
+                        "Virtual House runs in its own window. ESC: return | Q: quit",
+                        (12, output.shape[0] - 16),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.48,
+                        (230, 245, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+            elif mode == "yolo":
                 results = model.track(
                     frame,
                     persist=True,
@@ -92,7 +183,7 @@ def main() -> int:
                 output = results[0].plot()
                 cv2.putText(
                     output,
-                    f"YOLO  |  FPS {fps:.1f}  |  1: YOLO  2: Hands  3: Air Mouse  4: Objects  Q: Exit",
+                    f"YOLO  |  FPS {fps:.1f}  |  1 YOLO  2 Hands  3 Air Mouse  4 Sandbox  5 House  Q Exit",
                     (12, 26),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.65,
@@ -215,14 +306,22 @@ def main() -> int:
             cv2.imshow("AI Vision Playground", output)
             raw_key = cv2.waitKeyEx(1)
             key = raw_key & 0xFF
-            if key in (ord("q"), ord("Q"), 27):
+            if key in (ord("q"), ord("Q")):
                 break
-            if key in (ord("1"), ord("2"), ord("3"), ord("4")):
+            if key == 27:
+                if mode == "virtual_house":
+                    close_virtual_house()
+                    mode = "yolo"
+                    house_error = None
+                else:
+                    break
+            if key in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5")):
                 target_mode = {
                     ord("1"): "yolo",
                     ord("2"): "hands",
                     ord("3"): "air_mouse",
                     ord("4"): "virtual_objects",
+                    ord("5"): "virtual_house",
                 }[key]
                 if mode == "air_mouse" and target_mode != "air_mouse" and air_mouse:
                     air_mouse.set_enabled(False)
@@ -232,6 +331,9 @@ def main() -> int:
                     and object_interaction is not None
                 ):
                     object_interaction.cancel()
+                if mode == "virtual_house" and target_mode != "virtual_house":
+                    close_virtual_house()
+                    house_error = None
                 mode = target_mode
                 if mode in ("hands", "air_mouse"):
                     initialize_hand_recognizer()
@@ -240,6 +342,8 @@ def main() -> int:
                     if hand_recognizer is not None and object_scene is None:
                         object_scene = Scene(VirtualCamera())
                         object_interaction = ObjectInteraction(object_scene)
+                elif mode == "virtual_house":
+                    initialize_virtual_house()
                 if mode == "air_mouse" and air_mouse is None and air_mouse_error is None:
                     try:
                         air_mouse = AirMouse.create_for_x11(AIR_MOUSE_CONFIG)
@@ -325,21 +429,24 @@ def main() -> int:
                     show_object_help = not show_object_help
     finally:
         try:
-            if object_interaction is not None:
-                object_interaction.cancel()
+            close_virtual_house()
         finally:
             try:
-                if air_mouse is not None:
-                    air_mouse.close()
+                if object_interaction is not None:
+                    object_interaction.cancel()
             finally:
                 try:
-                    if hand_recognizer is not None:
-                        hand_recognizer.close()
+                    if air_mouse is not None:
+                        air_mouse.close()
                 finally:
                     try:
-                        cap.release()
+                        if hand_recognizer is not None:
+                            hand_recognizer.close()
                     finally:
-                        cv2.destroyAllWindows()
+                        try:
+                            cap.release()
+                        finally:
+                            cv2.destroyAllWindows()
 
     return 0
 

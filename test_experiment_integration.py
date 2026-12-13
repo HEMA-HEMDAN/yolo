@@ -130,6 +130,44 @@ class ExperimentIntegrationTests(unittest.TestCase):
         self.assertEqual(len(scene.objects), 3)
         self.assertEqual(recognizer.detect.call_count, 7)
 
+    def test_virtual_house_uses_shared_camera_and_returns_on_escape(self):
+        capture = MockCapture(0)
+        recognizer = MagicMock()
+        recognizer.detect.return_value = HandTrackingFrame(
+            np.zeros((480, 640, 3), dtype=np.uint8),
+            [],
+        )
+        yolo_result = MagicMock()
+        yolo_result.plot.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
+        yolo_model = MagicMock()
+        yolo_model.track.return_value = [yolo_result]
+        house = MagicMock()
+        house.exit_requested = False
+        tracker = MagicMock()
+        tracker.hands = []
+        keys = iter((ord("5"), 27, ord("q")))
+
+        with (
+            patch.object(index, "YOLO", return_value=yolo_model),
+            patch.object(index.cv2, "VideoCapture", return_value=capture) as capture_factory,
+            patch.object(index, "HandGestureRecognizer", return_value=recognizer),
+            patch.object(index, "create_virtual_house", return_value=house),
+            patch.object(index, "AsyncHandTracker", return_value=tracker),
+            patch.object(index.cv2, "imshow"),
+            patch.object(index.cv2, "waitKeyEx", side_effect=lambda _delay: next(keys)),
+            patch.object(index.cv2, "destroyAllWindows"),
+        ):
+            self.assertEqual(index.main(), 0)
+
+        self.assertEqual(capture_factory.call_count, 1)
+        self.assertEqual(recognizer.detect.call_count, 0)
+        tracker.submit.assert_called_once()
+        tracker.close.assert_called_once()
+        house.update.assert_called_once()
+        house.step.assert_called_once()
+        house.close.assert_called_once()
+        self.assertTrue(capture.released)
+
 
 if __name__ == "__main__":
     unittest.main()
