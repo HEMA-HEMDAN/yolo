@@ -147,6 +147,11 @@ class VirtualObject:
         default_factory=lambda: np.zeros(3, dtype=np.float32)
     )
     selected: bool = False
+    mass: float = 1.0
+    restitution: float = 0.48
+    frozen: bool = False
+    destroyed: bool = False
+    interaction_state: str = "idle"
 
     def __post_init__(self):
         self.position = np.asarray(self.position, dtype=np.float32)
@@ -169,6 +174,8 @@ class VirtualObject:
             raise ValueError("Object transforms and velocities must be finite.")
         if not math.isfinite(self.scale) or self.scale <= 0:
             raise ValueError("Object scale must be a positive finite number.")
+        if not math.isfinite(self.mass) or self.mass <= 0:
+            raise ValueError("Object mass must be a positive finite number.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +231,162 @@ class VirtualCamera:
         )
 
 
+@dataclass(slots=True)
+class PhysicsConfig:
+    gravity: float = -7.5
+    ground_y: float = -1.55
+    restitution: float = 0.55
+    friction: float = 0.82
+    linear_damping: float = 0.995
+    angular_damping: float = 0.985
+    maximum_speed: float = 8.0
+    fixed_timestep: float = 1 / 60
+    world_x: float = 2.2
+    world_z: tuple[float, float] = (1.8, 7.0)
+
+
+@dataclass(slots=True)
+class Particle:
+    position: np.ndarray
+    velocity: np.ndarray
+    lifetime: float
+    size: float
+    color: tuple[int, int, int]
+    alpha: float = 1.0
+    initial_lifetime: float = 1.0
+
+    def __post_init__(self):
+        self.position = np.asarray(self.position, dtype=np.float32)
+        self.velocity = np.asarray(self.velocity, dtype=np.float32)
+        self.initial_lifetime = self.lifetime
+
+
+class ParticleSystem:
+    def __init__(self, maximum_particles: int = 420):
+        self.maximum_particles = maximum_particles
+        self.particles: list[Particle] = []
+        self.rings: list[dict[str, Any]] = []
+
+    def burst(
+        self,
+        position: Sequence[float],
+        color: tuple[int, int, int] = (255, 220, 90),
+        count: int = 24,
+        speed: float = 2.8,
+    ) -> None:
+        origin = np.asarray(position, dtype=np.float32)
+        for _ in range(min(count, max(0, self.maximum_particles - len(self.particles)))):
+            direction = np.random.default_rng().normal(size=3)
+            direction[2] *= 0.45
+            length = float(np.linalg.norm(direction))
+            if length < 1e-6:
+                direction[:] = (0, 1, 0)
+            else:
+                direction /= length
+            velocity = direction * np.random.default_rng().uniform(0.45, 1.0) * speed
+            lifetime = float(np.random.default_rng().uniform(0.35, 0.75))
+            self.particles.append(
+                Particle(
+                    origin.copy(),
+                    velocity.astype(np.float32),
+                    lifetime,
+                    float(np.random.default_rng().uniform(2.0, 5.5)),
+                    color,
+                )
+            )
+        self.particles[:] = self.particles[-self.maximum_particles:]
+
+    def trail(
+        self,
+        position: Sequence[float],
+        color: tuple[int, int, int] = (80, 240, 255),
+    ) -> None:
+        if len(self.particles) >= self.maximum_particles:
+            return
+        rng = np.random.default_rng()
+        self.particles.append(
+            Particle(
+                np.asarray(position, dtype=np.float32),
+                rng.normal(0.0, 0.12, 3).astype(np.float32),
+                0.35,
+                float(rng.uniform(1.5, 3.5)),
+                color,
+            )
+        )
+
+    def add_ring(
+        self,
+        position: Sequence[float],
+        color: tuple[int, int, int] = (80, 240, 255),
+        radius: float = 0.1,
+        lifetime: float = 0.55,
+    ) -> None:
+        self.rings.append(
+            {
+                "position": np.asarray(position, dtype=np.float32),
+                "radius": radius,
+                "max_radius": max(radius, 2.5),
+                "lifetime": lifetime,
+                "initial_lifetime": lifetime,
+                "color": color,
+            }
+        )
+
+    def advance(self, delta_time: float) -> None:
+        dt = min(max(float(delta_time), 0.0), 0.05)
+        for particle in self.particles:
+            particle.velocity[1] -= 3.2 * dt
+            particle.position += particle.velocity * dt
+            particle.lifetime -= dt
+            particle.alpha = max(0.0, particle.lifetime / particle.initial_lifetime)
+        self.particles[:] = [particle for particle in self.particles if particle.lifetime > 0]
+        for ring in self.rings:
+            ring["lifetime"] -= dt
+            progress = 1.0 - ring["lifetime"] / ring["initial_lifetime"]
+            ring["radius"] = ring["radius"] + (ring["max_radius"] - ring["radius"]) * min(
+                1.0, dt * 5.0 + progress * 0.08
+            )
+        self.rings[:] = [ring for ring in self.rings if ring["lifetime"] > 0]
+
+    def reset(self) -> None:
+        self.particles.clear()
+        self.rings.clear()
+
+    def update(self, delta_time: float) -> None:
+        self.advance(delta_time)
+
+
+class PowerType(str, Enum):
+    GRAVITY_GUN = "Gravity Gun"
+    SHOCKWAVE = "Shockwave"
+    EXPLOSION = "Explosion"
+    FREEZE = "Freeze"
+    MAGNET = "Magnet"
+    SLOW_MOTION = "Slow Motion"
+
+
+class GameMode(str, Enum):
+    FREE_PLAY = "Free Play"
+    TARGET_SMASH = "Target Smash"
+    CATCH_OBJECTS = "Catch Objects"
+    CHAOS_SURVIVAL = "Chaos Survival"
+
+
+@dataclass(slots=True)
+class GameState:
+    mode: GameMode = GameMode.FREE_PLAY
+    power: PowerType = PowerType.GRAVITY_GUN
+    score: int = 0
+    missed: int = 0
+    survival_time: float = 0.0
+    targets_remaining: int = 0
+    paused: bool = False
+    feedback: str = "Free Play ready"
+
+
+PhysicsSystem = PhysicsConfig
+
+
 def rotation_matrix(rotation: Sequence[float]) -> np.ndarray:
     x_angle, y_angle, z_angle = map(float, rotation)
     sx, cx = math.sin(x_angle), math.cos(x_angle)
@@ -246,12 +409,24 @@ def transform_vertices(obj: VirtualObject) -> np.ndarray:
 
 
 class Scene:
-    def __init__(self, camera: VirtualCamera | None = None):
+    def __init__(
+        self,
+        camera: VirtualCamera | None = None,
+        physics: PhysicsConfig | None = None,
+    ):
         self.camera = camera or VirtualCamera()
+        self.physics = physics or PhysicsConfig()
         self.objects: list[VirtualObject] = []
         self._next_id = 1
         self._next_type = 0
         self.selected_id: str | None = None
+        self.particles = ParticleSystem()
+        self.game = GameState()
+        self.slow_motion_factor = 1.0
+        self.slow_motion_remaining = 0.0
+        self._physics_accumulator = 0.0
+        self._mode_spawn_timer = 0.0
+        self.maximum_objects = 32
         self.reset_scene()
 
     def create_object(
@@ -261,8 +436,13 @@ class Scene:
         scale: float = 0.5,
         rotation: Sequence[float] = (0.0, 0.0, 0.0),
     ) -> VirtualObject:
+        if len(self.objects) >= self.maximum_objects:
+            return self.objects[0]
         if object_type not in MESH_GENERATORS:
             raise ValueError(f"Unknown virtual object type: {object_type}")
+        mass = 0.7 if object_type == "Sphere" else 1.0
+        if object_type == "Torus":
+            mass = 1.3
         obj = VirtualObject(
             object_id=f"object-{self._next_id}",
             object_type=object_type,
@@ -271,6 +451,8 @@ class Scene:
             rotation=np.asarray(rotation, dtype=np.float32),
             scale=scale,
             color=OBJECT_COLORS[object_type],
+            mass=mass,
+            restitution=self.physics.restitution,
         )
         self._next_id += 1
         self.objects.append(obj)
@@ -293,6 +475,8 @@ class Scene:
         self.selected_id = None
         self._next_id = 1
         self._next_type = 0
+        if hasattr(self, "particles"):
+            self.particles.reset()
         self.create_object("Cube", (-0.95, -0.1, 4.0), 0.48)
         self.create_object("Sphere", (0.85, -0.25, 4.4), 0.53)
         self.create_object("Pyramid", (-0.1, 0.85, 4.3), 0.44)
@@ -381,18 +565,437 @@ class Scene:
         dt = min(max(float(delta_time), 0.0), 0.05)
         if dt == 0:
             return
+        if self.slow_motion_remaining > 0:
+            self.slow_motion_remaining = max(
+                0.0, self.slow_motion_remaining - dt
+            )
+            if self.slow_motion_remaining == 0:
+                self.slow_motion_factor = 1.0
+        dt *= self.slow_motion_factor
+        self._physics_accumulator += dt
+        while self._physics_accumulator >= self.physics.fixed_timestep:
+            self._step_physics(self.physics.fixed_timestep)
+            self._physics_accumulator -= self.physics.fixed_timestep
+        self.particles.advance(min(delta_time, 0.05))
+        self.update_game_mode(min(delta_time, 0.05))
+
+    def _step_physics(self, dt: float) -> None:
         for obj in self.objects:
+            if obj.destroyed or obj.frozen or obj.interaction_state.startswith("grab"):
+                continue
+            obj.velocity[1] += self.physics.gravity * dt
             obj.position += obj.velocity * dt
             obj.rotation += obj.angular_velocity * dt
-            obj.velocity *= math.exp(-2.8 * dt)
+            obj.velocity[0] *= math.exp(-0.35 * dt)
+            obj.velocity[2] *= math.exp(-0.35 * dt)
+            obj.velocity *= self.physics.linear_damping
             obj.angular_velocity *= math.exp(-3.5 * dt)
-            obj.position[0] = np.clip(obj.position[0], -2.2, 2.2)
-            obj.position[1] = np.clip(obj.position[1], -1.8, 1.8)
-            obj.position[2] = np.clip(obj.position[2], 2.0, 7.0)
+            speed = float(np.linalg.norm(obj.velocity))
+            if speed > self.physics.maximum_speed:
+                obj.velocity *= self.physics.maximum_speed / speed
+
+            radius = obj.scale * (0.9 if obj.object_type == "Sphere" else 0.82)
+            if obj.position[1] - radius <= self.physics.ground_y:
+                obj.position[1] = self.physics.ground_y + radius
+                if obj.velocity[1] < 0:
+                    obj.velocity[1] = -obj.velocity[1] * obj.restitution
+                    obj.velocity[0] *= self.physics.friction
+                    obj.velocity[2] *= self.physics.friction
+                    obj.angular_velocity += np.asarray(
+                        (
+                            obj.velocity[2] * 0.18,
+                            obj.velocity[0] * 0.18,
+                            obj.velocity[0] * 0.12,
+                        ),
+                        dtype=np.float32,
+                    )
+                    if abs(obj.velocity[1]) < 0.12:
+                        obj.velocity[1] = 0
+
+            obj.position[0] = np.clip(
+                obj.position[0],
+                -self.physics.world_x,
+                self.physics.world_x,
+            )
+            obj.position[1] = np.clip(obj.position[1], self.physics.ground_y, 1.8)
+            obj.position[2] = np.clip(
+                obj.position[2],
+                self.physics.world_z[0],
+                self.physics.world_z[1],
+            )
             if np.linalg.norm(obj.velocity) < 0.025:
                 obj.velocity[:] = 0
             if np.linalg.norm(obj.angular_velocity) < 0.025:
                 obj.angular_velocity[:] = 0
+        self._resolve_object_collisions()
+
+    def _radius(self, obj: VirtualObject) -> float:
+        return obj.scale * (0.92 if obj.object_type == "Sphere" else 0.78)
+
+    def _resolve_object_collisions(self) -> None:
+        for index, first in enumerate(self.objects):
+            if first.destroyed or first.frozen:
+                continue
+            for second in self.objects[index + 1:]:
+                if second.destroyed or second.frozen:
+                    continue
+                delta = second.position - first.position
+                distance = float(np.linalg.norm(delta))
+                minimum = self._radius(first) + self._radius(second)
+                if distance >= minimum:
+                    continue
+                if distance < 1e-5:
+                    normal = np.asarray((0.0, 1.0, 0.0), dtype=np.float32)
+                    distance = 0.0
+                else:
+                    normal = delta / distance
+                overlap = minimum - distance
+                total_mass = first.mass + second.mass
+                first_share = second.mass / total_mass
+                second_share = first.mass / total_mass
+                first.position -= normal * overlap * first_share
+                second.position += normal * overlap * second_share
+
+                relative_velocity = second.velocity - first.velocity
+                separating = float(np.dot(relative_velocity, normal))
+                if separating < 0:
+                    restitution = min(first.restitution, second.restitution)
+                    impulse = -(1.0 + restitution) * separating / (
+                        1.0 / first.mass + 1.0 / second.mass
+                    )
+                    first.velocity -= impulse / first.mass * normal
+                    second.velocity += impulse / second.mass * normal
+                    tangent = second.velocity - first.velocity
+                    tangent -= np.dot(tangent, normal) * normal
+                    tangent_length = float(np.linalg.norm(tangent))
+                    if tangent_length > 1e-5:
+                        spin = np.clip(
+                            tangent_length * 0.12,
+                            -2.0,
+                            2.0,
+                        )
+                        first.angular_velocity += normal * spin
+                        second.angular_velocity -= normal * spin
+
+    def apply_impulse(
+        self,
+        object_id: str | None,
+        impulse: Sequence[float],
+    ) -> bool:
+        obj = self.selected if object_id is None else next(
+            (item for item in self.objects if item.object_id == object_id),
+            None,
+        )
+        if obj is None or obj.frozen or obj.destroyed:
+            return False
+        force = np.asarray(impulse, dtype=np.float32)
+        obj.velocity += force / obj.mass
+        speed = float(np.linalg.norm(obj.velocity))
+        if speed > self.physics.maximum_speed:
+            obj.velocity *= self.physics.maximum_speed / speed
+        obj.angular_velocity += (
+            np.asarray((force[1], force[2], force[0]), dtype=np.float32)
+            * (0.12 / obj.mass)
+        )
+        return True
+
+    def shockwave(
+        self,
+        position: Sequence[float] | None = None,
+        radius: float = 3.5,
+        strength: float = 5.0,
+    ) -> int:
+        origin = np.asarray(
+            position if position is not None else (
+                self.selected.position if self.selected is not None
+                else (0.0, 0.0, 4.0)
+            ),
+            dtype=np.float32,
+        )
+        affected = 0
+        for obj in self.objects:
+            if obj.destroyed or obj.frozen:
+                continue
+            delta = obj.position - origin
+            distance = float(np.linalg.norm(delta))
+            if distance <= radius:
+                if distance < 0.08:
+                    delta = np.asarray((0.0, 1.0, 0.1), dtype=np.float32)
+                    distance = float(np.linalg.norm(delta))
+                impulse = delta / distance * strength * (1.0 - distance / radius)
+                obj.velocity += impulse / obj.mass
+                affected += 1
+        self.particles.add_ring(origin, (90, 225, 255), 0.12, 0.6)
+        self.game.feedback = f"Shockwave  |  {affected} affected"
+        return affected
+
+    def explosion(
+        self,
+        position: Sequence[float] | None = None,
+        radius: float = 2.6,
+        strength: float = 7.5,
+        destroy: bool = False,
+    ) -> int:
+        origin = np.asarray(
+            position if position is not None else (
+                self.selected.position if self.selected is not None
+                else (0.0, 0.0, 4.0)
+            ),
+            dtype=np.float32,
+        )
+        affected = 0
+        for obj in list(self.objects):
+            if obj.destroyed:
+                continue
+            delta = obj.position - origin
+            distance = float(np.linalg.norm(delta))
+            if distance <= radius:
+                if obj.frozen:
+                    obj.frozen = False
+                if distance < 0.08:
+                    delta = np.asarray((0.0, 1.0, 0.1), dtype=np.float32)
+                    distance = float(np.linalg.norm(delta))
+                impulse = delta / distance * strength * (1.0 - distance / radius)
+                obj.velocity += impulse / obj.mass
+                obj.angular_velocity += np.asarray(
+                    (impulse[2], impulse[0], impulse[1]),
+                    dtype=np.float32,
+                ) * 0.35
+                affected += 1
+                if destroy:
+                    self.destroy_object(obj.object_id)
+        self.particles.burst(origin, (255, 175, 55), 42, 4.2)
+        self.particles.add_ring(origin, (255, 110, 55), 0.15, 0.72)
+        self.game.feedback = f"Explosion  |  {affected} scattered"
+        if destroy:
+            self.game.score += affected
+        return affected
+
+    def freeze_selected(self, duration: float = 4.0) -> bool:
+        obj = self.selected
+        if obj is None:
+            return False
+        obj.frozen = not obj.frozen
+        obj.interaction_state = "frozen" if obj.frozen else "idle"
+        if obj.frozen:
+            obj.velocity[:] = 0
+            obj.angular_velocity[:] = 0
+            self.particles.burst(obj.position, (100, 220, 255), 14, 0.8)
+            self.game.feedback = "Freeze activated"
+        else:
+            self.game.feedback = "Freeze released"
+        return obj.frozen
+
+    def freeze_all(self, duration: float = 4.0) -> int:
+        count = 0
+        for obj in self.objects:
+            if not obj.destroyed:
+                obj.frozen = True
+                obj.velocity[:] = 0
+                obj.angular_velocity[:] = 0
+                count += 1
+        self.game.feedback = f"Freeze  |  {count} objects"
+        return count
+
+    def magnet(
+        self,
+        position: Sequence[float] | None = None,
+        radius: float = 3.0,
+        strength: float = 10.0,
+    ) -> int:
+        origin = np.asarray(
+            position if position is not None else (
+                self.selected.position if self.selected is not None
+                else (0.0, 0.0, 4.0)
+            ),
+            dtype=np.float32,
+        )
+        affected = 0
+        for obj in self.objects:
+            if obj.destroyed or obj.frozen:
+                continue
+            delta = origin - obj.position
+            distance = float(np.linalg.norm(delta))
+            if distance > 1e-5 and distance <= radius:
+                force = delta / distance * strength * (1.0 - distance / radius)
+                obj.velocity += force * 0.016 / obj.mass
+                affected += 1
+                if affected <= 6:
+                    self.particles.trail(obj.position, (140, 180, 255))
+        self.game.feedback = f"Magnet  |  {affected} attracted"
+        return affected
+
+    def set_slow_motion(self, duration: float = 4.0, factor: float = 0.25) -> None:
+        self.slow_motion_factor = float(np.clip(factor, 0.05, 1.0))
+        self.slow_motion_remaining = max(0.0, duration)
+        self.game.feedback = "Slow Motion"
+
+    def set_power(self, power: PowerType | str) -> PowerType:
+        if not isinstance(power, PowerType):
+            power = PowerType(power)
+        self.game.power = power
+        self.game.feedback = f"{power.value} selected"
+        return power
+
+    def cycle_power(self, step: int = 1) -> PowerType:
+        powers = list(PowerType)
+        index = powers.index(self.game.power)
+        power = powers[(index + step) % len(powers)]
+        return self.set_power(power)
+
+    def set_mode(self, mode: GameMode | str) -> GameState:
+        if not isinstance(mode, GameMode):
+            mode = GameMode(mode)
+        self.game.mode = mode
+        self.game.score = 0
+        self.game.missed = 0
+        self.game.survival_time = 0.0
+        self.game.feedback = f"{mode.value} ready"
+        self.reset_challenge()
+        return self.game
+
+    def cycle_mode(self, step: int = 1) -> GameMode:
+        modes = list(GameMode)
+        index = modes.index(self.game.mode)
+        mode = modes[(index + step) % len(modes)]
+        self.set_mode(mode)
+        return mode
+
+    def reset_challenge(self) -> None:
+        self._mode_spawn_timer = 0.0
+        self.game.score = 0
+        self.game.missed = 0
+        self.game.survival_time = 0.0
+        if self.game.mode == GameMode.FREE_PLAY:
+            self.reset_scene()
+        elif self.game.mode == GameMode.TARGET_SMASH:
+            self.reset_scene()
+            for index, obj in enumerate(self.objects):
+                obj.color = (255, 95, 95)
+                obj.position[:] = (
+                    (-1.2 + index * 0.75),
+                    0.55,
+                    4.2 + (index % 2) * 0.4,
+                )
+            self.game.targets_remaining = len(self.objects)
+        elif self.game.mode == GameMode.CATCH_OBJECTS:
+            self.reset_scene()
+            self.game.score = 0
+        elif self.game.mode == GameMode.CHAOS_SURVIVAL:
+            self.reset_scene()
+            self.game.score = 0
+
+    def destroy_object(self, object_id: str | None = None) -> bool:
+        obj = self.selected if object_id is None else next(
+            (item for item in self.objects if item.object_id == object_id),
+            None,
+        )
+        if obj is None:
+            return False
+        position = obj.position.copy()
+        color = obj.color
+        self.particles.burst(position, color, 26, 3.2)
+        obj.destroyed = True
+        self.objects.remove(obj)
+        if self.objects:
+            self.select_object(self.objects[0].object_id)
+        else:
+            self.select_object(None)
+        self.game.targets_remaining = max(0, self.game.targets_remaining - 1)
+        self.game.score += 1
+        self.game.feedback = "Object destroyed"
+        return True
+
+    def remove_object(self, object_id: str | None = None) -> bool:
+        obj = self.selected if object_id is None else next(
+            (item for item in self.objects if item.object_id == object_id),
+            None,
+        )
+        if obj is None:
+            return False
+        self.objects.remove(obj)
+        if self.objects:
+            self.select_object(self.objects[0].object_id)
+        else:
+            self.select_object(None)
+        return True
+
+    def reset_world(self) -> None:
+        self.reset_scene()
+
+    def spawn_object(
+        self,
+        object_type: str,
+        position: Sequence[float] = (0.0, 0.0, 4.0),
+        scale: float = 0.45,
+    ) -> VirtualObject:
+        obj = self.create_object(object_type, position, scale)
+        self.select_object(obj.object_id)
+        return obj
+
+    def freeze_object(self, object_id: str | None = None) -> bool:
+        obj = self.selected if object_id is None else next(
+            (item for item in self.objects if item.object_id == object_id),
+            None,
+        )
+        if obj is None:
+            return False
+        obj.frozen = True
+        obj.velocity[:] = 0
+        obj.angular_velocity[:] = 0
+        return True
+
+    def unfreeze_object(self, object_id: str | None = None) -> bool:
+        obj = self.selected if object_id is None else next(
+            (item for item in self.objects if item.object_id == object_id),
+            None,
+        )
+        if obj is None:
+            return False
+        obj.frozen = False
+        return True
+
+    def update_game_mode(self, delta_time: float) -> None:
+        if self.game.mode == GameMode.FREE_PLAY:
+            return
+        self._mode_spawn_timer += delta_time
+        if self.game.mode == GameMode.CHAOS_SURVIVAL:
+            self.game.survival_time += delta_time
+            interval = max(0.7, 2.2 - self.game.survival_time * 0.015)
+            if self._mode_spawn_timer >= interval:
+                self._mode_spawn_timer = 0.0
+                if len(self.objects) < self.maximum_objects:
+                    obj = self.create_next_object()
+                    obj.position[:] = (
+                        float(np.random.uniform(-1.8, 1.8)),
+                        float(np.random.uniform(0.6, 1.5)),
+                        float(np.random.uniform(3.5, 5.5)),
+                    )
+                    obj.velocity[:] = (
+                        float(np.random.uniform(-0.8, 0.8)),
+                        float(np.random.uniform(-1.2, 0.2)),
+                        0.0,
+                    )
+                self.game.score = int(self.game.survival_time * 10)
+        elif self.game.mode == GameMode.CATCH_OBJECTS:
+            if self._mode_spawn_timer >= 1.35:
+                self._mode_spawn_timer = 0.0
+                if len(self.objects) < self.maximum_objects:
+                    obj = self.create_next_object()
+                    obj.position[:] = (
+                        float(np.random.uniform(-1.7, 1.7)),
+                        1.45,
+                        float(np.random.uniform(3.5, 5.5)),
+                    )
+                    obj.velocity[:] = 0
+            caught = []
+            for obj in list(self.objects):
+                if obj.position[1] < self.physics.ground_y - 0.45:
+                    caught.append(obj)
+            for obj in caught:
+                self.game.missed += 1
+                self.particles.burst(obj.position, (255, 80, 80), 10, 1.5)
+                self.objects.remove(obj)
 
     def render(self, image: np.ndarray) -> np.ndarray:
         if image.shape[1] != self.camera.width or image.shape[0] != self.camera.height:
@@ -400,6 +1003,33 @@ class Scene:
                 f"Expected a {self.camera.width}x{self.camera.height} image, "
                 f"got {image.shape[1]}x{image.shape[0]}."
             )
+
+        # Dark neon floor grid; it is deliberately projected as a few simple lines.
+        floor_points = []
+        for x in np.arange(-2.2, 2.21, 0.55):
+            floor_points.append(
+                (np.asarray((x, self.physics.ground_y - 0.03, 1.8)),
+                 np.asarray((x, self.physics.ground_y - 0.03, 7.0)))
+            )
+        for z in np.arange(1.8, 7.01, 0.55):
+            floor_points.append(
+                (np.asarray((-2.2, self.physics.ground_y - 0.03, z)),
+                 np.asarray((2.2, self.physics.ground_y - 0.03, z)))
+            )
+        overlay = image
+        for first, second in floor_points:
+            projected, valid = self.camera.project(
+                np.asarray((first, second), dtype=np.float32)
+            )
+            if valid.all():
+                cv2.line(
+                    overlay,
+                    tuple(np.rint(projected[0]).astype(int)),
+                    tuple(np.rint(projected[1]).astype(int)),
+                    (35, 85, 105),
+                    1,
+                    cv2.LINE_AA,
+                )
 
         draw_faces = []
         edge_segments: dict[str, set[tuple[int, int]]] = {}
@@ -464,7 +1094,10 @@ class Scene:
             valid = valid_by_id.get(obj.object_id)
             if vertices is None or valid is None:
                 continue
-            color = (40, 250, 255) if obj.selected else (25, 35, 45)
+            if obj.frozen:
+                color = (255, 220, 90)
+            else:
+                color = (40, 250, 255) if obj.selected else (25, 35, 45)
             thickness = 2 if obj.selected else 1
             for start, end in edge_segments.get(obj.object_id, ()):
                 if not valid[start] or not valid[end]:
@@ -477,6 +1110,32 @@ class Scene:
                     thickness,
                     cv2.LINE_AA,
                 )
+        for particle in self.particles.particles:
+            projected, valid = self.camera.project(
+                particle.position.reshape(1, 3)
+            )
+            if valid[0]:
+                center = tuple(np.rint(projected[0]).astype(int))
+                radius = max(1, int(particle.size))
+                alpha = particle.alpha
+                color = tuple(
+                    int(channel * alpha)
+                    for channel in particle.color
+                )
+                cv2.circle(image, center, radius, color, -1, cv2.LINE_AA)
+        for ring in self.particles.rings:
+            projected, valid = self.camera.project(
+                ring["position"].reshape(1, 3)
+            )
+            if valid[0]:
+                center = tuple(np.rint(projected[0]).astype(int))
+                radius = max(4, int(ring["radius"] * 45))
+                alpha = max(0.0, ring["lifetime"] / ring["initial_lifetime"])
+                color = tuple(
+                    int(channel * alpha)
+                    for channel in ring["color"]
+                )
+                cv2.circle(image, center, radius, color, 2, cv2.LINE_AA)
         return image
 
 
@@ -670,6 +1329,8 @@ class ObjectInteraction:
         self._motion_history: deque[tuple[float, np.ndarray]] = deque(maxlen=6)
         self._last_interaction_time = self.clock()
         self._hovered_id: str | None = None
+        self._gesture_cooldown: float = 0.0
+        self._open_palm_side: str | None = None
 
     @property
     def hovered_object(self) -> VirtualObject | None:
@@ -708,6 +1369,7 @@ class ObjectInteraction:
         if self.paused:
             self.state = ManipulationState.IDLE
             return self.state
+        self._gesture_cooldown = max(0.0, self._gesture_cooldown - dt)
 
         seen: set[str] = set()
         started: set[str] = set()
@@ -753,6 +1415,40 @@ class ObjectInteraction:
                 self._samples.pop(side, None)
                 self._pinchers.pop(side, None)
                 released.add(side)
+
+        if self._gesture_cooldown <= 0:
+            for side, hand in current_hands.items():
+                gesture = getattr(hand, "gesture", "")
+                point = self._pinch_point(hand, side)
+                world = self.camera.screen_to_world(
+                    point,
+                    float(self.scene.selected.position[2])
+                    if self.scene.selected is not None
+                    else 4.0,
+                )
+                if gesture == "Closed Fist":
+                    selected = self.scene.hit_test(point)
+                    if selected is not None:
+                        self.scene.select_object(selected.object_id)
+                        self.scene.destroy_object(selected.object_id)
+                        self._gesture_cooldown = 0.8
+                        break
+                elif gesture == "Open Palm":
+                    affected = 0
+                    for obj in self.scene.objects:
+                        distance = float(np.linalg.norm(obj.position - world))
+                        if distance < 2.2 and not obj.frozen:
+                            direction = obj.position - world
+                            length = float(np.linalg.norm(direction))
+                            if length > 1e-5:
+                                obj.velocity += (
+                                    direction / length * 1.2 * (1.0 - distance / 2.2)
+                                    / obj.mass
+                                )
+                                affected += 1
+                    if affected:
+                        self.scene.game.feedback = f"Palm push  |  {affected} objects"
+                        self._gesture_cooldown = 0.18
 
         if self.state == ManipulationState.SINGLE_HAND_GRAB:
             if self._single and self._single.side in released:
@@ -813,6 +1509,9 @@ class ObjectInteraction:
         selected = self.scene.selected
         if selected is None or not self._samples:
             return
+        if self.scene.game.mode == GameMode.CATCH_OBJECTS:
+            self.scene.game.score += 1
+            self.scene.game.feedback = "Caught!"
         samples = list(self._samples.values())
         if len(samples) >= 2:
             self._begin_two_hand(samples[0], samples[1])
@@ -825,6 +1524,7 @@ class ObjectInteraction:
         selected = self.scene.selected
         if selected is None:
             return
+        selected.interaction_state = "grab_single"
         world_point = self.camera.screen_to_world(sample.point, float(selected.position[2]))
         selected.position[:] = _clamp_position(selected.position, self.camera)
         self._single = _SingleGrab(
@@ -843,6 +1543,7 @@ class ObjectInteraction:
         selected = self.scene.selected
         if selected is None:
             return
+        selected.interaction_state = "grab_two"
         midpoint = self._midpoint(first.point, second.point)
         distance = max(self._distance(first.point, second.point), 1e-5)
         midpoint_world = self.camera.screen_to_world(
@@ -971,6 +1672,9 @@ class ObjectInteraction:
             self.state = ManipulationState.IDLE
 
     def _clear_grab(self) -> None:
+        selected = self.scene.selected
+        if selected is not None and selected.interaction_state.startswith("grab"):
+            selected.interaction_state = "idle"
         self._single = None
         self._two_hand = None
         self._motion_history.clear()

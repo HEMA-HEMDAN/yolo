@@ -28,11 +28,21 @@ To prefer the left hand, change `preferred_hand` in `AIR_MOUSE_CONFIG` in
 - Pinch thumb and index finger to grab an object under the pinch point.
 - Move the pinched hand to drag; rotate your palm to rotate the object.
 - Pinch with both hands to translate, scale, and rotate the selected object.
-- Release the pinch to let the object coast briefly.
+- Release the pinch to throw with hand velocity.
+- Open palm gestures push nearby objects. A closed fist destroys a nearby object.
 - Press `Space` to pause/resume interaction.
-- Press `N` to add a primitive, `Tab` to cycle selection, `R` to reset the
-  selected object, `C` to reset the scene, and `Delete` to remove the selected
-  object. Press `H` to show/hide the help line.
+- Press `N` to add a primitive, `M` for a sphere, `B` for a pyramid, and `T`
+  for a torus.
+- Press `Tab` to cycle selection, `R` to reset the selected object, `C` to reset
+  the scene, and `Delete` to remove the selected object.
+- Press `[` / `]` to switch powers and `E` to activate the selected power.
+- Press `F` to switch game modes and `X` to reset the active challenge.
+- Press `H` to show/hide the help line.
+
+The 3D sandbox includes gravity, ground and object collisions, bounce, friction,
+throw momentum, fixed-step physics, particle bursts, shockwaves, freeze,
+explosion, magnet, and slow-motion powers. Free Play, Target Smash, Catch
+Objects, and Chaos Survival are available in the existing Mode 4 screen.
 
 The objects are rendered as 3D meshes with perspective, shading, and depth-aware
 selection over the webcam image. Hand position controls an approximate virtual

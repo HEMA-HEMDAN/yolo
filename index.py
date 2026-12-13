@@ -7,7 +7,14 @@ from ultralytics import YOLO
 
 from air_mouse import AirMouse, AirMouseConfig
 from hand_tracking import HandGestureRecognizer
-from virtual_objects import ManipulationState, ObjectInteraction, Scene, VirtualCamera
+from virtual_objects import (
+    GameMode,
+    ManipulationState,
+    ObjectInteraction,
+    PowerType,
+    Scene,
+    VirtualCamera,
+)
 
 
 AIR_MOUSE_CONFIG = AirMouseConfig(preferred_hand="Right")
@@ -118,9 +125,20 @@ def main() -> int:
                             f"  rot {np.degrees(selected.rotation).round().astype(int).tolist()}"
                         )
                     status_lines = [
-                        f"MODE 4: {object_interaction.state.value}"
-                        f"  |  {'PAUSED' if object_interaction.paused else 'INTERACTION READY'}",
+                        f"MODE 4: {object_scene.game.mode.value}"
+                        f"  |  {object_interaction.state.value}"
+                        f"  |  {'PAUSED' if object_interaction.paused else 'LIVE'}",
                         selected_text,
+                        (
+                            f"Power: {object_scene.game.power.value}"
+                            f"  |  Score: {object_scene.game.score}"
+                            f"  |  Missed: {object_scene.game.missed}"
+                            f"  |  Objects: {len(object_scene.objects)}"
+                        ),
+                        (
+                            f"Hands: {len(tracking_frame.hands)}"
+                            f"  |  {object_scene.game.feedback}"
+                        ),
                     ]
                     output = hand_recognizer.render(
                         tracking_frame,
@@ -130,11 +148,21 @@ def main() -> int:
                     if show_object_help:
                         cv2.putText(
                             output,
-                            "Pinch: grab/move/throw  |  Two pinches: move/scale/rotate",
+                            "PINCH grab/throw  |  PALM push  |  FIST destroy",
                             (12, output.shape[0] - 38),
                             cv2.FONT_HERSHEY_SIMPLEX,
                             0.48,
                             (220, 245, 255),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                        cv2.putText(
+                            output,
+                            "N cube  M sphere  B pyramid  T torus  [ ] power  F mode  X reset",
+                            (12, output.shape[0] - 18),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.43,
+                            (180, 225, 245),
                             1,
                             cv2.LINE_AA,
                         )
@@ -227,6 +255,58 @@ def main() -> int:
                     object_interaction.cancel()
                     obj = object_scene.create_next_object()
                     object_scene.select_object(obj.object_id)
+                elif key in (ord("m"), ord("M")):
+                    object_interaction.cancel()
+                    obj = object_scene.create_object(
+                        "Sphere",
+                        (0.0, 0.2, 4.2),
+                        0.45,
+                    )
+                    object_scene.select_object(obj.object_id)
+                elif key in (ord("b"), ord("B")):
+                    object_interaction.cancel()
+                    obj = object_scene.create_object(
+                        "Pyramid",
+                        (0.0, 0.2, 4.2),
+                        0.45,
+                    )
+                    object_scene.select_object(obj.object_id)
+                elif key in (ord("t"), ord("T")):
+                    object_interaction.cancel()
+                    obj = object_scene.create_object(
+                        "Torus",
+                        (0.0, 0.2, 4.2),
+                        0.45,
+                    )
+                    object_scene.select_object(obj.object_id)
+                elif key in (ord("["), ord("{")):
+                    object_interaction.cancel()
+                    object_scene.cycle_power(-1)
+                elif key in (ord("]"), ord("}")):
+                    object_interaction.cancel()
+                    object_scene.cycle_power(1)
+                elif key in (ord("f"), ord("F")):
+                    object_interaction.cancel()
+                    object_scene.cycle_mode()
+                elif key in (ord("x"), ord("X")):
+                    object_interaction.cancel()
+                    object_scene.reset_challenge()
+                elif key in (ord("e"), ord("E")):
+                    position = (
+                        object_scene.selected.position
+                        if object_scene.selected is not None
+                        else (0.0, 0.0, 4.0)
+                    )
+                    if object_scene.game.power == PowerType.SHOCKWAVE:
+                        object_scene.shockwave(position)
+                    elif object_scene.game.power == PowerType.EXPLOSION:
+                        object_scene.explosion(position)
+                    elif object_scene.game.power == PowerType.FREEZE:
+                        object_scene.freeze_selected()
+                    elif object_scene.game.power == PowerType.MAGNET:
+                        object_scene.magnet(position)
+                    elif object_scene.game.power == PowerType.SLOW_MOTION:
+                        object_scene.set_slow_motion()
                 elif key == 9:
                     object_interaction.cancel()
                     object_scene.cycle_selection()

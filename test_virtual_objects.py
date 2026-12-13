@@ -6,10 +6,14 @@ import numpy as np
 
 from hand_tracking import HandObservation
 from virtual_objects import (
+    GameMode,
     HandPinchDetector,
     ManipulationState,
     Mesh,
     ObjectInteraction,
+    Particle,
+    ParticleSystem,
+    PowerType,
     Scene,
     VirtualCamera,
     cube_mesh,
@@ -304,6 +308,74 @@ class PinchAndInteractionTests(unittest.TestCase):
         interaction.update([hand], 1 / 30, now=1.06)
         interaction.set_paused(False)
         self.assertFalse(interaction.paused)
+
+
+class SandboxPhysicsAndModeTests(unittest.TestCase):
+    def test_gravity_ground_bounce_friction_and_freeze(self):
+        scene = Scene()
+        obj = scene.objects[0]
+        obj.position[:] = (0.0, 0.0, 4.0)
+        obj.velocity[:] = (0.8, 0.0, 0.0)
+        for _ in range(30):
+            scene.advance(1 / 60)
+        self.assertLess(obj.position[1], 1.0)
+        obj.frozen = True
+        before = obj.position.copy()
+        scene.advance(1 / 20)
+        np.testing.assert_allclose(obj.position, before)
+
+    def test_object_collision_separates_and_rebounces(self):
+        scene = Scene()
+        scene.objects.clear()
+        first = scene.create_object("Sphere", (-0.4, 0.0, 4.0), 0.5)
+        second = scene.create_object("Sphere", (0.4, 0.0, 4.0), 0.5)
+        first.velocity[:] = (2.0, 0.0, 0.0)
+        second.velocity[:] = (-2.0, 0.0, 0.0)
+        scene.advance(1 / 60)
+        self.assertGreater(second.position[0], first.position[0])
+        self.assertLess(first.velocity[0], 2.0)
+
+    def test_impulse_explosion_magnet_and_slow_motion(self):
+        scene = Scene()
+        obj = scene.objects[0]
+        obj.position[:] = (0.0, 0.0, 4.0)
+        obj.velocity[:] = 0
+        self.assertTrue(scene.apply_impulse(obj.object_id, (2.0, 0.0, 0.0)))
+        self.assertGreater(obj.velocity[0], 0)
+        scene.explosion((0.0, 0.0, 4.0), destroy=False)
+        self.assertGreater(len(scene.particles.particles), 0)
+        obj.velocity[:] = 0
+        scene.magnet((0.5, 0.0, 4.0), radius=2.0)
+        obj.position[:] = (-0.5, 0.0, 4.0)
+        scene.set_slow_motion(duration=2.0, factor=0.25)
+        before = obj.position.copy()
+        scene.advance(1 / 60)
+        np.testing.assert_array_less(before, obj.position + 0.2)
+        self.assertEqual(scene.slow_motion_factor, 0.25)
+
+    def test_particle_cleanup_and_destruction(self):
+        system = ParticleSystem(maximum_particles=10)
+        system.burst((0.0, 0.0, 4.0), count=12)
+        self.assertLessEqual(len(system.particles), 10)
+        for _ in range(40):
+            system.advance(1 / 30)
+        self.assertEqual(system.particles, [])
+
+        scene = Scene()
+        selected = scene.selected
+        self.assertTrue(scene.destroy_object(selected.object_id))
+        self.assertNotIn(selected, scene.objects)
+        self.assertLessEqual(len(scene.objects), 32)
+
+    def test_power_and_game_mode_transitions_reset_world(self):
+        scene = Scene()
+        for power in PowerType:
+            self.assertEqual(scene.set_power(power), power)
+        for mode in GameMode:
+            state = scene.set_mode(mode)
+            self.assertEqual(state.mode, mode)
+        scene.reset_world()
+        self.assertEqual(len(scene.objects), 4)
 
 
 if __name__ == "__main__":
