@@ -14,6 +14,8 @@ from virtual_objects import (
     VirtualCamera,
 )
 from virtual_house import AsyncHandTracker, create_virtual_house
+from creative_studio import CreativeStudio
+from creative_studio.studio import add_camera_background
 
 
 AIR_MOUSE_CONFIG = AirMouseConfig(preferred_hand="Right")
@@ -43,12 +45,24 @@ def main() -> int:
     virtual_house = None
     house_tracker = None
     house_error = None
+    creative_studio = None
+    creative_error = None
+    creative_preview_visible = True
     show_object_help = True
     mode = "yolo"
     fps = 0.0
     fps_frames = 0
     fps_started = time.perf_counter()
     last_frame_time = fps_started
+    mouse_position = None
+    mouse_down = False
+    creative_hands = ()
+
+    def creative_mouse_callback(event, x, y, flags, parameter):
+        nonlocal mouse_position, mouse_down
+        mouse_position = (x, y)
+        if event in (cv2.EVENT_LBUTTONDOWN, cv2.EVENT_LBUTTONUP):
+            mouse_down = event == cv2.EVENT_LBUTTONDOWN
 
     def initialize_hand_recognizer() -> None:
         nonlocal hand_recognizer, hand_error
@@ -102,6 +116,22 @@ def main() -> int:
                     virtual_house = None
             house_error = error
             print(f"Could not initialize Virtual House: {error}")
+
+    def close_creative_studio() -> None:
+        nonlocal creative_studio
+        if creative_studio is not None:
+            creative_studio.close()
+            creative_studio = None
+
+    def initialize_creative_studio() -> None:
+        nonlocal creative_studio, creative_error
+        if creative_studio is not None or creative_error is not None:
+            return
+        try:
+            creative_studio = CreativeStudio()
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            creative_error = error
+            print(f"Could not initialize Creative Studio: {error}")
 
     try:
         while True:
@@ -173,6 +203,58 @@ def main() -> int:
                         1,
                         cv2.LINE_AA,
                     )
+            elif mode == "creative_studio":
+                if creative_studio is not None:
+                    if hand_recognizer is None:
+                        initialize_hand_recognizer()
+                    tracking_hands = ()
+                    camera_preview = cv2.flip(frame, 1)
+                    if hand_recognizer is not None:
+                        tracking_frame = hand_recognizer.detect(frame)
+                        tracking_hands = tracking_frame.hands
+                        camera_preview = hand_recognizer.render(
+                            tracking_frame,
+                            fps,
+                            ["CREATIVE STUDIO", "WEBCAM PREVIEW"],
+                        )
+                    creative_hands = tracking_hands
+                    if creative_studio.active == "canvas":
+                        creative_studio.canvas.set_mouse_position(mouse_position)
+                        creative_studio.canvas.set_mouse_down(mouse_down)
+                    elif creative_studio.active == "piano":
+                        creative_studio.piano.set_mouse_position(mouse_position)
+                        creative_studio.piano.set_mouse_down(mouse_down)
+                    output = creative_studio.update(
+                        tracking_hands,
+                        delta_time,
+                        -1,
+                    )
+                    if (
+                        creative_preview_visible
+                        and getattr(output, "ndim", 0) == 3
+                    ):
+                        output = add_camera_background(output, camera_preview)
+                    if creative_studio.exit_requested:
+                        target_mode = creative_studio.requested_mode
+                        close_creative_studio()
+                        mode = target_mode
+                        creative_error = None
+                else:
+                    output = np.zeros_like(frame)
+                    cv2.putText(
+                        output,
+                        (
+                            f"Creative Studio unavailable: {creative_error}"
+                            if creative_error is not None
+                            else "Creative Studio initializing"
+                        ),
+                        (12, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        (0, 0, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
             elif mode == "yolo":
                 results = model.track(
                     frame,
@@ -183,7 +265,7 @@ def main() -> int:
                 output = results[0].plot()
                 cv2.putText(
                     output,
-                    f"YOLO  |  FPS {fps:.1f}  |  1 YOLO  2 Hands  3 Air Mouse  4 Sandbox  5 House  Q Exit",
+                    f"YOLO  |  FPS {fps:.1f}  |  1 YOLO  2 Hands  3 Air Mouse  4 Sandbox  5 House  6 Creative Studio  Q Exit",
                     (12, 26),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.65,
@@ -304,6 +386,10 @@ def main() -> int:
                 )
 
             cv2.imshow("AI Vision Playground", output)
+            try:
+                cv2.setMouseCallback("AI Vision Playground", creative_mouse_callback)
+            except (cv2.error, RuntimeError):
+                pass
             raw_key = cv2.waitKeyEx(1)
             key = raw_key & 0xFF
             if key in (ord("q"), ord("Q")):
@@ -313,15 +399,26 @@ def main() -> int:
                     close_virtual_house()
                     mode = "yolo"
                     house_error = None
+                elif mode == "creative_studio" and creative_studio is not None:
+                    creative_studio.update(
+                        creative_hands,
+                        delta_time,
+                        raw_key,
+                    )
+                    if creative_studio.exit_requested:
+                        target_mode = creative_studio.requested_mode
+                        close_creative_studio()
+                        mode = target_mode
                 else:
                     break
-            if key in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5")):
+            if key in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6")):
                 target_mode = {
                     ord("1"): "yolo",
                     ord("2"): "hands",
                     ord("3"): "air_mouse",
                     ord("4"): "virtual_objects",
                     ord("5"): "virtual_house",
+                    ord("6"): "creative_studio",
                 }[key]
                 if mode == "air_mouse" and target_mode != "air_mouse" and air_mouse:
                     air_mouse.set_enabled(False)
@@ -334,6 +431,9 @@ def main() -> int:
                 if mode == "virtual_house" and target_mode != "virtual_house":
                     close_virtual_house()
                     house_error = None
+                if mode == "creative_studio" and target_mode != "creative_studio":
+                    close_creative_studio()
+                    creative_error = None
                 mode = target_mode
                 if mode in ("hands", "air_mouse"):
                     initialize_hand_recognizer()
@@ -344,6 +444,9 @@ def main() -> int:
                         object_interaction = ObjectInteraction(object_scene)
                 elif mode == "virtual_house":
                     initialize_virtual_house()
+                elif mode == "creative_studio":
+                    initialize_hand_recognizer()
+                    initialize_creative_studio()
                 if mode == "air_mouse" and air_mouse is None and air_mouse_error is None:
                     try:
                         air_mouse = AirMouse.create_for_x11(AIR_MOUSE_CONFIG)
@@ -354,6 +457,19 @@ def main() -> int:
                 air_mouse.set_enabled(not air_mouse.enabled)
             elif key == ord(" ") and mode == "virtual_objects" and object_interaction:
                 object_interaction.set_paused(not object_interaction.paused)
+            elif mode == "creative_studio" and key == ord("0"):
+                creative_preview_visible = not creative_preview_visible
+            elif mode == "creative_studio" and creative_studio is not None:
+                creative_studio.update(
+                    creative_hands,
+                    delta_time,
+                    raw_key,
+                )
+                if creative_studio.exit_requested:
+                    target_mode = creative_studio.requested_mode
+                    close_creative_studio()
+                    mode = target_mode
+                    creative_error = None
             elif mode == "virtual_objects" and object_scene and object_interaction:
                 if key in (ord("n"), ord("N")):
                     object_interaction.cancel()
@@ -432,21 +548,24 @@ def main() -> int:
             close_virtual_house()
         finally:
             try:
-                if object_interaction is not None:
-                    object_interaction.cancel()
+                close_creative_studio()
             finally:
                 try:
-                    if air_mouse is not None:
-                        air_mouse.close()
+                    if object_interaction is not None:
+                        object_interaction.cancel()
                 finally:
                     try:
-                        if hand_recognizer is not None:
-                            hand_recognizer.close()
+                        if air_mouse is not None:
+                            air_mouse.close()
                     finally:
                         try:
-                            cap.release()
+                            if hand_recognizer is not None:
+                                hand_recognizer.close()
                         finally:
-                            cv2.destroyAllWindows()
+                            try:
+                                cap.release()
+                            finally:
+                                cv2.destroyAllWindows()
 
     return 0
 

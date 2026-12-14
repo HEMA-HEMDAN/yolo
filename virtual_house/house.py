@@ -23,7 +23,16 @@ from direct.gui.OnscreenText import OnscreenText
 from direct.showbase.ShowBase import ShowBase
 
 from .interaction import HandMapper, MappedHand
-from .player import PlayerCollider, PlayerConfig, movement_delta, resolve_movement
+from .audio import AudioManager
+from .creatures import CreatureBrain
+from .gameplay import HouseGameState
+from .player import (
+    PlayerCollider,
+    PlayerConfig,
+    apply_mouse_look,
+    movement_delta,
+    resolve_movement,
+)
 
 
 @dataclass(slots=True)
@@ -31,6 +40,7 @@ class HouseConfig:
     width: int = 1024
     height: int = 640
     mouse_sensitivity: float = 0.13
+    invert_mouse_y: bool = False
     walk_speed: float = 3.2
     sprint_multiplier: float = 1.7
     player_radius: float = 0.28
@@ -58,6 +68,13 @@ class HouseObject:
     enabled: bool = True
     grabbed: bool = False
     door_open: bool = False
+
+
+@dataclass(slots=True)
+class HouseCreature:
+    name: str
+    node: Any
+    brain: CreatureBrain
 
 
 HAND_CONNECTIONS = (
@@ -178,10 +195,15 @@ class VirtualHouse:
         self.exit_requested = False
         self.requested_mode: str | None = None
         self.quit_requested = False
+        self.paused = False
         self.keys: set[str] = set()
         self.colliders: list[Collider] = []
         self.objects: list[HouseObject] = []
         self.doors: list[HouseObject] = []
+        self.creatures: list[HouseCreature] = []
+        self.game = HouseGameState()
+        self.audio = None
+        self._star_nodes: dict[str, Any] = {}
         self.hand_mapper = HandMapper()
         self.ceiling_nodes: list[Any] = []
         self.ceilings_visible = False
@@ -193,17 +215,29 @@ class VirtualHouse:
         self._grabbed_side: str | None = None
         self._grab_offset = None
         self._grab_history: list[tuple[float, Any]] = []
+        self._keyboard_grabbed = False
         self._pitch = 0.0
+        self._footstep_timer = 0.0
         self._jump_velocity = 0.0
         self._jump_held = False
         self._ground_height = self.config.eye_height
         try:
             self._build_world()
+            self._build_creatures()
+            self._build_collectibles()
             self._build_hands()
             self._build_hud()
+            self.audio = AudioManager(self.base)
             self._configure_player()
-            self.base.accept("escape", self.request_exit)
+            self.base.accept("escape", self.toggle_pause)
+            self.base.accept("enter", self.resume)
+            self.base.accept("backspace", self.return_to_selector)
             self.base.accept("q", self.request_quit)
+            self.base.accept("e", self.interact)
+            self.base.accept("tab", self.toggle_info)
+            self.base.accept("i", self.toggle_mouse_invert)
+            self.base.accept("=", self.adjust_mouse_sensitivity, [0.01])
+            self.base.accept("-", self.adjust_mouse_sensitivity, [-0.01])
             for key, mode in (
                 ("1", "yolo"),
                 ("2", "hands"),
@@ -499,6 +533,49 @@ class VirtualHouse:
             )
             self._register_object(f"Light {index + 1}", switch, 0.72, "light", index)
 
+    def _build_creatures(self) -> None:
+        definitions = (
+            ("Buddy", (-0.8, 0.8, 0.48), (0.2, 0.78, 0.95, 1)),
+            ("Runner", (3.2, 5.8, 0.48), (0.95, 0.72, 0.18, 1)),
+            ("Troublemaker", (-3.2, 6.2, 0.48), (0.78, 0.24, 0.72, 1)),
+        )
+        for name, position, color in definitions:
+            body = self._sphere(f"{name.lower()} body", position, 0.48, color)
+            left_eye = self._sphere(
+                f"{name.lower()} left eye",
+                (-0.16, -0.43, 0.12),
+                0.055,
+                (0.04, 0.04, 0.06, 1),
+                parent=body,
+            )
+            right_eye = self._sphere(
+                f"{name.lower()} right eye",
+                (0.16, -0.43, 0.12),
+                0.055,
+                (0.04, 0.04, 0.06, 1),
+                parent=body,
+            )
+            self.creatures.append(
+                HouseCreature(name, body, CreatureBrain(name=name))
+            )
+
+    def _build_collectibles(self) -> None:
+        positions = (
+            ("living-star", (-1.2, 1.0, 1.25)),
+            ("kitchen-star", (3.8, -2.7, 1.15)),
+            ("bedroom-star", (-4.0, 6.5, 1.25)),
+            ("bathroom-star", (3.8, 7.2, 1.25)),
+            ("hall-star", (0.0, 2.8, 1.2)),
+        )
+        for star_id, position in positions:
+            star = self._sphere(
+                star_id,
+                position,
+                0.18,
+                (1.0, 0.85, 0.2, 1),
+            )
+            self._star_nodes[star_id] = star
+
     def _build_hands(self) -> None:
         self.hand_color = {"Left": (0.95, 0.36, 0.25, 1), "Right": (0.18, 0.8, 0.95, 1)}
         for side in ("Left", "Right"):
@@ -522,7 +599,7 @@ class VirtualHouse:
     def _build_hud(self) -> None:
         self.hud = OnscreenText(
             text="VIRTUAL HOUSE  |  WASD move  Mouse look  Shift sprint  Space jump\n"
-            "Pinch: objects / doors / drawers / lights  |  1-4 modes  |  C ceilings  |  ESC return / Q quit",
+            "E interact  Tab guide  Escape pause  Pinch grab  1-5 modes  C ceilings  Q quit",
             pos=(-1.29, 0.93),
             align=TextNode.ALeft,
             scale=0.042,
@@ -539,6 +616,48 @@ class VirtualHouse:
             shadow=(0.02, 0.05, 0.08, 0.85),
             mayChange=True,
         )
+        self.mission_status = OnscreenText(
+            text="",
+            pos=(-1.29, -0.82),
+            align=TextNode.ALeft,
+            scale=0.038,
+            fg=(1.0, 0.86, 0.42, 0.98),
+            shadow=(0.02, 0.04, 0.08, 0.9),
+            mayChange=True,
+        )
+        self.pause_overlay = OnscreenText(
+            text=(
+                "PAUSED\n\n"
+                "Enter  Resume\n"
+                "Backspace  Return to mode selector\n"
+                "Q  Quit application\n"
+                "I  Toggle invert-Y   - / =  Mouse sensitivity"
+            ),
+            pos=(0, 0.22),
+            align=TextNode.ACenter,
+            scale=0.06,
+            fg=(0.95, 0.97, 1, 1),
+            shadow=(0.02, 0.04, 0.08, 0.95),
+            mayChange=True,
+        )
+        self.pause_overlay.hide()
+        self.info_overlay = OnscreenText(
+            text=(
+                "HOUSE GUIDE\n"
+                "WASD move   Shift sprint   Space jump\n"
+                "Mouse look   E interact   Tab hide guide\n"
+                "Pinch grab/release   Quick forward fist punches\n"
+                "Escape pause   Backspace return from pause"
+            ),
+            pos=(-1.27, 0.58),
+            align=TextNode.ALeft,
+            scale=0.035,
+            fg=(0.9, 0.94, 1, 0.98),
+            shadow=(0.02, 0.04, 0.08, 0.85),
+            mayChange=True,
+        )
+        self.info_overlay.hide()
+        self._info_visible = False
 
     def _configure_player(self) -> None:
         self.base.disableMouse()
@@ -548,10 +667,61 @@ class VirtualHouse:
         self.base.camLens.setFov(76)
         self.base.camLens.setNearFar(0.08, 100)
         self.base.render.setShaderAuto()
+        self._capture_mouse()
+
+    def _capture_mouse(self) -> None:
+        if self.base.win is None:
+            return
         properties = WindowProperties()
         properties.setCursorHidden(True)
+        properties.setMouseMode(WindowProperties.M_relative)
         self.base.win.requestProperties(properties)
         self._center_mouse()
+
+    def _release_mouse(self) -> None:
+        if self.base.win is None:
+            return
+        properties = WindowProperties()
+        properties.setCursorHidden(False)
+        properties.setMouseMode(WindowProperties.M_absolute)
+        self.base.win.requestProperties(properties)
+
+    def toggle_pause(self) -> None:
+        if self.paused:
+            self.resume()
+            return
+        self.paused = True
+        self.keys.clear()
+        self._release_mouse()
+        self.pause_overlay.show()
+
+    def resume(self) -> None:
+        if not self.paused:
+            return
+        self.paused = False
+        self.pause_overlay.hide()
+        self._capture_mouse()
+
+    def return_to_selector(self) -> None:
+        if self.paused:
+            self._release_mouse()
+            self.request_mode("yolo")
+
+    def toggle_info(self) -> None:
+        self._info_visible = not self._info_visible
+        if self._info_visible:
+            self.info_overlay.show()
+        else:
+            self.info_overlay.hide()
+
+    def toggle_mouse_invert(self) -> None:
+        self.config.invert_mouse_y = not self.config.invert_mouse_y
+
+    def adjust_mouse_sensitivity(self, amount: float) -> None:
+        self.config.mouse_sensitivity = min(
+            1.0,
+            max(0.02, self.config.mouse_sensitivity + amount),
+        )
 
     def _center_mouse(self) -> None:
         if self.base.win is None:
@@ -561,16 +731,63 @@ class VirtualHouse:
         self.base.win.movePointer(0, *center)
 
     def request_exit(self) -> None:
+        self._release_mouse()
         self.exit_requested = True
 
     def request_quit(self) -> None:
+        self._release_mouse()
         self.quit_requested = True
         self.exit_requested = True
 
     def request_mode(self, mode: str) -> None:
         if mode != "virtual_house":
+            self._release_mouse()
             self.requested_mode = mode
             self.exit_requested = True
+
+    def interact(self) -> None:
+        if self.paused:
+            return
+        if self._keyboard_grabbed:
+            self._release_grab()
+            return
+        if self._grabbed is not None:
+            return
+        target = self._aimed_object()
+        if target is None:
+            self.status.setText("Nothing in reach")
+        elif target.kind == "prop":
+            self._grabbed = target
+            self._grabbed_side = "Keyboard"
+            self._keyboard_grabbed = True
+            target.grabbed = True
+            target.velocity = Vec3(0, 0, 0)
+            self._grab_history = []
+            self._record_grab_position(target.node.getPos(self.base.render), 1 / 60)
+            if getattr(self, "audio", None) is not None:
+                self.audio.play("grab")
+            self.status.setText(f"Holding  |  {target.name}  |  E to throw")
+        else:
+            self._activate(target)
+
+    def _aimed_object(self) -> HouseObject | None:
+        camera = self.base.camera
+        origin = camera.getPos(self.base.render)
+        direction = camera.getQuat(self.base.render).getForward()
+        best: tuple[float, HouseObject] | None = None
+        for item in self.objects:
+            if not item.enabled:
+                continue
+            offset = item.node.getPos(self.base.render) - origin
+            distance = offset.dot(direction)
+            if distance <= 0 or distance > 3.2:
+                continue
+            miss_distance = (offset - direction * distance).length()
+            if miss_distance > max(0.35, item.radius * 0.72):
+                continue
+            if best is None or distance < best[0]:
+                best = (distance, item)
+        return best[1] if best is not None else None
 
     def _window_event(self, window: Any) -> None:
         if window is None or window.isClosed():
@@ -582,6 +799,8 @@ class VirtualHouse:
         delta_time: float,
     ) -> None:
         if self.closed:
+            return
+        if self.paused:
             return
         dt = min(max(float(delta_time), 0.0), 0.05)
         self._move_player(dt)
@@ -595,20 +814,85 @@ class VirtualHouse:
         self._update_hand_rigs(mapped, lost, dt)
         self._update_interactions(mapped, lost, dt)
         self._update_props(dt)
+        self._update_gameplay(dt)
+        self._update_audio(dt)
+
+    def _update_gameplay(self, dt: float) -> None:
+        camera_position = self.base.camera.getPos(self.base.render)
+        player = (camera_position.x, camera_position.y, camera_position.z)
+        nearby: set[str] = set()
+        for creature in self.creatures:
+            position = creature.node.getPos(self.base.render)
+            position_tuple = (position.x, position.y, position.z)
+            directive = creature.brain.update(
+                position_tuple,
+                player,
+                dt,
+            )
+            if (position - camera_position).length() < 3.0:
+                nearby.add(creature.name)
+            if creature.brain.held:
+                continue
+            next_position = position + Vec3(*directive.velocity) * dt
+            next_position.x = max(-4.2, min(4.2, next_position.x))
+            next_position.y = max(-3.2, min(7.2, next_position.y))
+            next_position.z = max(0.48, next_position.z)
+            creature.node.setPos(self.base.render, next_position)
+            creature.node.setScale(
+                1.0,
+                1.0,
+                1.0 + 0.08 * math.sin(self._footstep_timer * 8.0),
+            )
+
+        star_position = camera_position
+        for star_id, star in tuple(self._star_nodes.items()):
+            star.setH(star.getH() + dt * 75.0)
+            if (star.getPos(self.base.render) - star_position).length() < 0.75:
+                if self.game.collect_star(star_id):
+                    star.hide()
+                    if self.audio is not None:
+                        self.audio.play("pickup")
+
+        completed = self.game.update(dt, nearby)
+        if completed is not None:
+            self.status.setText(f"Mission complete: {completed}")
+            if self.audio is not None:
+                self.audio.play("mission")
+        self.mission_status.setText(
+            f"Mission: {self.game.mission}  [{self.game.mission_progress}]"
+            f"  Score: {self.game.score}  Stars: {len(self.game.stars)}/5"
+        )
+
+    def _update_audio(self, dt: float) -> None:
+        if self.audio is None:
+            return
+        moving = any(key in self.keys for key in ("w", "a", "s", "d"))
+        if not moving:
+            self._footstep_timer = 0.0
+            return
+        self._footstep_timer += dt
+        interval = 0.28 if "shift" in self.keys else 0.46
+        if self._footstep_timer >= interval:
+            self._footstep_timer -= interval
+            self.audio.play("footstep")
 
     def _move_player(self, dt: float) -> None:
-        if self.base.win is not None:
+        if self.base.win is not None and not self.paused:
             pointer = self.base.win.getPointer(0)
             current = (pointer.getX(), pointer.getY())
             center = (self.base.win.getXSize() // 2, self.base.win.getYSize() // 2)
             dx, dy = current[0] - center[0], current[1] - center[1]
             if dx or dy:
                 camera = self.base.camera
-                camera.setH(camera.getH() - dx * self.config.mouse_sensitivity)
-                self._pitch = max(
-                    -78.0,
-                    min(78.0, self._pitch - dy * self.config.mouse_sensitivity),
+                heading, self._pitch = apply_mouse_look(
+                    camera.getH(),
+                    self._pitch,
+                    dx,
+                    dy,
+                    self.config.mouse_sensitivity,
+                    self.config.invert_mouse_y,
                 )
+                camera.setH(heading)
                 camera.setP(self._pitch)
                 self.base.win.movePointer(0, *center)
 
@@ -650,10 +934,15 @@ class VirtualHouse:
                 and camera.getZ() <= self._ground_height + 0.02
             ):
                 self._jump_velocity = 4.6
+                if self.audio is not None:
+                    self.audio.play("jump")
         if self._jump_velocity or camera.getZ() > self._ground_height:
             self._jump_velocity -= 11.5 * dt
             next_z = camera.getZ() + self._jump_velocity * dt
             if next_z <= self._ground_height:
+                if camera.getZ() > self._ground_height + 0.08:
+                    if self.audio is not None:
+                        self.audio.play("land")
                 next_z = self._ground_height
                 self._jump_velocity = 0.0
             camera.setZ(next_z)
@@ -709,17 +998,26 @@ class VirtualHouse:
         lost: Sequence[str],
         dt: float,
     ) -> None:
-        hand = next(
+        keyboard_grabbed = self._keyboard_grabbed and self._grabbed is not None
+        hand = None if keyboard_grabbed else next(
             (item for item in hands if item.side == self._grabbed_side),
             None,
         )
-        if self._grabbed is not None and (
+        if self._grabbed is not None and not keyboard_grabbed and (
             self._grabbed_side in lost
             or hand is None
             or not hand.pinch.active
         ):
             self._release_grab()
-        if self._grabbed is not None and hand is not None:
+        if keyboard_grabbed and self._grabbed is not None:
+            camera = self.base.camera
+            forward = camera.getQuat(self.base.render).getForward()
+            target = camera.getPos(self.base.render) + forward * 1.35
+            target.z = max(0.35, target.z - 0.3)
+            self._grabbed.node.setPos(self.base.render, target)
+            self._record_grab_position(target, dt)
+            self.status.setText(f"Holding  |  {self._grabbed.name}  |  E to throw")
+        elif self._grabbed is not None and hand is not None:
             target = Vec3(*hand.index_tip) + self._grab_offset
             target.z = max(0.25, min(2.4, target.z))
             self._grabbed.node.setPos(self.base.render, target)
@@ -738,6 +1036,30 @@ class VirtualHouse:
             self.status.setText(f"POINT  |  {target.name}  |  PINCH to interact")
 
         for candidate in hands:
+            if candidate.punch.triggered:
+                nearest_creature = None
+                nearest_distance = 1.6
+                punch_point = Vec3(*candidate.index_tip)
+                for creature in self.creatures:
+                    distance = (
+                        creature.node.getPos(self.base.render) - punch_point
+                    ).length()
+                    if distance < nearest_distance:
+                        nearest_creature = creature
+                        nearest_distance = distance
+                if nearest_creature is not None:
+                    nearest_creature.brain.hit(
+                        candidate.punch.direction,
+                        candidate.punch.strength,
+                    )
+                    self.status.setText(
+                        f"PUNCH  |  {nearest_creature.name}  "
+                        f"| strength {candidate.punch.strength:.1f}"
+                    )
+                    if getattr(self, "audio", None) is not None:
+                        self.audio.play("creature_hit")
+                    if nearest_creature.name == "Runner":
+                        self.game.catch_runner()
             if not candidate.pinch.started:
                 continue
             selected = self._nearest_object(candidate.index_tip)
@@ -752,6 +1074,8 @@ class VirtualHouse:
                 self._grab_offset = selected.node.getPos(self.base.render) - Vec3(*candidate.index_tip)
                 self._grab_history = []
                 self._record_grab_position(selected.node.getPos(self.base.render), max(dt, 1e-3))
+                if getattr(self, "audio", None) is not None:
+                    self.audio.play("grab")
                 self.status.setText(f"PINCH GRAB  |  {selected.name}")
 
         if pointer is None and self._grabbed is None:
@@ -771,6 +1095,8 @@ class VirtualHouse:
         return nearest
 
     def _activate(self, item: HouseObject) -> None:
+        if getattr(self, "audio", None) is not None:
+            self.audio.play("ui")
         if item.kind == "door":
             item.door_open = not item.door_open
             self.status.setText(f"Door {'opened' if item.door_open else 'closed'}")
@@ -804,7 +1130,12 @@ class VirtualHouse:
         if item is None:
             return
         item.grabbed = False
-        if len(self._grab_history) >= 2:
+        thrown = False
+        if self._keyboard_grabbed:
+            forward = self.base.camera.getQuat(self.base.render).getForward()
+            item.velocity = forward * 4.0 + Vec3(0, 0, 0.8)
+            thrown = True
+        elif len(self._grab_history) >= 2:
             elapsed = sum(sample_dt for sample_dt, _ in self._grab_history[1:])
             if elapsed > 1e-4:
                 start = self._grab_history[0][1]
@@ -813,9 +1144,16 @@ class VirtualHouse:
                 if item.velocity.length() > 7.0:
                     item.velocity.normalize()
                     item.velocity *= 7.0
+                thrown = item.velocity.length() > 0.8
+        if thrown:
+            if getattr(self, "game", None) is not None:
+                self.game.record_throw()
+            if getattr(self, "audio", None) is not None:
+                self.audio.play("release")
         self._grabbed = None
         self._grabbed_side = None
         self._grab_offset = None
+        self._keyboard_grabbed = False
         self._grab_history.clear()
         self.status.setText(f"Dropped  |  {item.name}")
 
@@ -843,6 +1181,8 @@ class VirtualHouse:
             position = item.node.getPos(self.base.render) + item.velocity * dt
             if position.z < 0.25:
                 position.z = 0.25
+                if abs(item.velocity.z) > 1.2 and self.audio is not None:
+                    self.audio.play("impact")
                 item.velocity.z = abs(item.velocity.z) * 0.25
                 item.velocity.x *= 0.8
                 item.velocity.y *= 0.8
@@ -860,4 +1200,7 @@ class VirtualHouse:
             return
         self.closed = True
         self.hand_mapper.reset()
+        if self.audio is not None:
+            self.audio.close()
+            self.audio = None
         self.base.destroy()

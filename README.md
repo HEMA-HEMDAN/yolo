@@ -13,6 +13,7 @@ one processing loop for all experiments.
 | `3` | Air Mouse | Uses the index fingertip to control the desktop cursor and pinches to click. |
 | `4` | Virtual objects | Manipulates shaded low-poly 3D objects using single- and two-hand pinches. |
 | `5` | Virtual House | Explores a low-poly house with keyboard/mouse controls and hand interactions. |
+| `6` | Creative Studio | Opens Air Canvas and Air Piano creative experiences. |
 | `Q` | Quit | Closes the webcam and application resources. |
 | `Esc` | Leave Virtual House | Returns to YOLO from mode 5; in other modes it quits. |
 
@@ -57,17 +58,52 @@ Mode `5` opens a separate Panda3D window. The webcam remains active only for
 MediaPipe processing; its image is never shown in the house.
 
 - `W`, `A`, `S`, `D`: move; mouse: look; `Shift`: sprint; `Space`: jump.
-- `C`: toggle ceilings; `1`-`4`: switch experiment; `Esc`: return to YOLO;
+- Mouse capture is active by default. `Escape` pauses and releases the cursor;
+  `Enter` resumes and recaptures it. `I` toggles inverted Y; `-`/`=` adjust
+  mouse sensitivity.
+- `E`: interact/grab/throw; `Tab`: show the house guide.
+- `C`: toggle ceilings; `1`-`5`: switch experiment; paused `Backspace` returns
+  to the mode selector.
   `Q`: quit.
 - Point to highlight a nearby object and pinch to grab/move/drop it. Throwing
   uses recent mapped hand motion.
 - Pinch doors to open/close them and pinch the marked switches to toggle room
   lights or the television. The kitchen drawer also opens/closes on pinch.
+- Three procedural creatures provide lightweight gameplay: Buddy follows,
+  Runner escapes, and the Troublemaker wanders mischievously. A held fist plus
+  forward hand movement triggers a punch; repeated hits have a cooldown.
+- Five stars, a score, and five optional missions are included. The centralized
+  audio manager generates lightweight WAV effects and ambient tones, with
+  configurable volume categories and mute support.
 
 The hand interaction volume uses a smoothed, camera-relative plane and a
 clamped depth heuristic. It is not calibrated metric depth. Virtual House
 shares the application's webcam and MediaPipe recognizer, with a latest-frame
 worker so inference does not block Panda3D's update loop.
+
+### Creative Studio
+
+Mode `6` opens Creative Studio. Press `C` for Air Canvas or `P` for Air Piano.
+Both experiences reuse the same webcam capture and MediaPipe recognizer.
+The mirrored webcam feed is used as the background behind the Canvas/Piano
+interface. Press `0` to show or hide the camera background.
+
+- Air Canvas: pinch to draw, release pinch to stop, open palm to pause drawing,
+  fist to temporarily erase, and `[` / `]` to resize the brush.
+- Air Canvas keyboard controls include `B` brush, `C` color, `E` eraser,
+  `U` undo, `Y` redo, `X` clear, `S` save PNG, `G` grid, `H` symmetry,
+  and `V` classic/effects mode.
+  `M` toggles an optional mirrored drawing coordinate mode.
+- Air Piano: fingertips enter visible keys, with simultaneous finger and
+  two-hand note support. `A W S E D F T G Y H U J K O L` provides keyboard
+  testing. `[` / `]` change octave, `S` sustain, `R` recording, `P` playback,
+  and `X` clears the recording.
+
+Piano audio uses the native FluidSynth library and the system
+`/usr/share/sounds/sf2/TimGM6mb.sf2` SoundFont when available. TimGM6mb
+availability is hardware/environment dependent; missing FluidSynth, audio
+output, or the SoundFont leaves an explicit unavailable status rather than
+pretending to provide piano audio.
 
 ## Requirements
 

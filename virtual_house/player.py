@@ -22,6 +22,23 @@ class PlayerConfig:
     maximum_y: float = 7.55
 
 
+def apply_mouse_look(
+    heading_degrees: float,
+    pitch_degrees: float,
+    delta_x: float,
+    delta_y: float,
+    sensitivity: float,
+    invert_y: bool = False,
+) -> tuple[float, float]:
+    heading = heading_degrees - delta_x * sensitivity
+    pitch_direction = 1.0 if invert_y else -1.0
+    pitch = min(
+        78.0,
+        max(-78.0, pitch_degrees + delta_y * sensitivity * pitch_direction),
+    )
+    return heading, pitch
+
+
 def movement_delta(
     keys: Iterable[str],
     heading_degrees: float,

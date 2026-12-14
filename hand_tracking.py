@@ -222,7 +222,7 @@ class HandGestureRecognizer:
             )
         cv2.putText(
             image_bgr,
-            "1: YOLO  2: Hands  3: Air Mouse  4: Sandbox  5: House  Q / Esc: Exit",
+            "1: YOLO  2: Hands  3: Air Mouse  4: Sandbox  5: House  6: Studio  Q / Esc: Exit",
             (12, height - 12),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,

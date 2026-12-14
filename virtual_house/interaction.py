@@ -10,6 +10,13 @@ class PinchEvent:
     released: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class PunchEvent:
+    triggered: bool = False
+    strength: float = 0.0
+    direction: tuple[float, float] = (0.0, 1.0)
+
+
 class PinchDebouncer:
     def __init__(
         self,
@@ -64,6 +71,7 @@ class MappedHand:
     side: str
     points: tuple[tuple[float, float, float], ...]
     pinch: PinchEvent
+    punch: PunchEvent = PunchEvent()
 
     @property
     def index_tip(self) -> tuple[float, float, float]:
@@ -92,6 +100,8 @@ class HandMapper:
         self.maximum_depth = maximum_depth
         self._pinches: dict[str, PinchDebouncer] = {}
         self._smoothed: dict[str, tuple[tuple[float, float, float], ...]] = {}
+        self._punch_history: dict[str, list[tuple[float, tuple[float, float, float]]]] = {}
+        self._punch_cooldown: dict[str, float] = {}
 
     def map_hands(
         self,
@@ -154,14 +164,41 @@ class HandMapper:
             pinch_distance = math.hypot(float(thumb.x) - float(index.x), float(thumb.y) - float(index.y))
             ratio = pinch_distance / palm_size if palm_size > 1e-6 else math.inf
             detector = self._pinches.setdefault(side, PinchDebouncer())
-            mapped.append(MappedHand(side, filtered, detector.update(ratio)))
+            pinch = detector.update(ratio)
+
+            cooldown = max(0.0, self._punch_cooldown.get(side, 0.0) - delta_time)
+            self._punch_cooldown[side] = cooldown
+            history = self._punch_history.setdefault(side, [])
+            index_tip = filtered[8]
+            history.append((delta_time, index_tip))
+            history[:] = history[-6:]
+            punch = PunchEvent()
+            if cooldown <= 1e-6 and len(history) >= 3:
+                start_time = sum(sample_dt for sample_dt, _ in history[:-1])
+                start = history[0][1]
+                end = index_tip
+                elapsed = max(1e-3, start_time)
+                velocity = tuple((end_axis - start_axis) / elapsed for end_axis, start_axis in zip(end, start))
+                forward = -math.sin(heading), math.cos(heading)
+                forward_speed = velocity[0] * forward[0] + velocity[1] * forward[1]
+                lateral_speed = velocity[0] * right[0] + velocity[1] * right[1]
+                speed = math.hypot(forward_speed, lateral_speed)
+                if speed > 2.8:
+                    punch = PunchEvent(True, min(9.0, speed), (forward_speed / speed, lateral_speed / speed))
+                    self._punch_cooldown[side] = 0.8
+                    history.clear()
+            mapped.append(MappedHand(side, filtered, pinch, punch))
 
         lost = tuple(side for side in tuple(self._pinches) if side not in seen)
         for side in lost:
             self._pinches.pop(side).reset()
             self._smoothed.pop(side, None)
+            self._punch_history.pop(side, None)
+            self._punch_cooldown.pop(side, None)
         return mapped, lost
 
     def reset(self) -> None:
         self._pinches.clear()
         self._smoothed.clear()
+        self._punch_history.clear()
+        self._punch_cooldown.clear()

@@ -32,6 +32,40 @@ class MockCapture:
 
 
 class ExperimentIntegrationTests(unittest.TestCase):
+    def test_creative_studio_uses_shared_capture_and_recognizer(self):
+        capture = MockCapture(0)
+        recognizer = MagicMock()
+        recognizer.detect.return_value = HandTrackingFrame(
+            np.zeros((480, 640, 3), dtype=np.uint8),
+            [],
+        )
+        yolo_result = MagicMock()
+        yolo_result.plot.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
+        yolo_model = MagicMock()
+        yolo_model.track.return_value = [yolo_result]
+        studio = MagicMock()
+        studio.active = "selection"
+        studio.exit_requested = False
+        keys = iter((ord("6"), ord("q")))
+
+        with (
+            patch.object(index, "YOLO", return_value=yolo_model),
+            patch.object(index.cv2, "VideoCapture", return_value=capture) as capture_factory,
+            patch.object(index, "HandGestureRecognizer", return_value=recognizer),
+            patch.object(index, "CreativeStudio", return_value=studio),
+            patch.object(index.cv2, "imshow"),
+            patch.object(index.cv2, "setMouseCallback"),
+            patch.object(index.cv2, "waitKeyEx", side_effect=lambda _delay: next(keys)),
+            patch.object(index.cv2, "destroyAllWindows"),
+        ):
+            self.assertEqual(index.main(), 0)
+
+        self.assertEqual(capture_factory.call_count, 1)
+        studio.update.assert_called()
+        studio.close.assert_called_once()
+        recognizer.detect.assert_called()
+        self.assertTrue(capture.released)
+
     def test_all_modes_share_one_capture_and_one_hand_inference_per_frame(self):
         capture = MockCapture(0)
         tracking_frame = HandTrackingFrame(

@@ -10,10 +10,19 @@ from panda3d.core import Vec3
 
 from hand_tracking import HandTrackingFrame
 from virtual_house.house import HouseObject, VirtualHouse
-from virtual_house.interaction import HandMapper, MappedHand, PinchDebouncer, PinchEvent
+from virtual_house.interaction import (
+    HandMapper,
+    MappedHand,
+    PinchDebouncer,
+    PinchEvent,
+    PunchEvent,
+)
+from virtual_house.creatures import CreatureBrain, CreatureState
+from virtual_house.gameplay import HouseGameState
 from virtual_house.player import (
     PlayerCollider,
     PlayerConfig,
+    apply_mouse_look,
     movement_delta,
     resolve_movement,
 )
@@ -31,6 +40,25 @@ def make_hand(side: str, x: float = 0.5, pinch: bool = True):
 
 
 class HandMappingTests(unittest.TestCase):
+    def test_punch_requires_forward_velocity_and_cooldown(self):
+        mapper = HandMapper(smoothing=1.0)
+        history = []
+        for x in (0.5, 0.55, 0.62, 0.72, 0.84, 0.98):
+            landmarks = [SimpleNamespace(x=x, y=0.5, z=0.0) for _ in range(21)]
+            landmarks[0] = SimpleNamespace(x=x, y=0.7, z=0.0)
+            landmarks[9] = SimpleNamespace(x=x, y=0.55, z=0.0)
+            landmarks[4] = SimpleNamespace(x=x - 0.1, y=0.5, z=0.0)
+            landmarks[8] = SimpleNamespace(x=x + 0.1, y=0.5, z=0.0)
+            hand = SimpleNamespace(side="Right", landmarks=landmarks)
+            mapped, _ = mapper.map_hands(
+                [hand],
+                (0.0, 0.0, 1.65),
+                0.0,
+                1 / 30,
+            )
+            history.append(mapped[0].punch.triggered)
+        self.assertIn(True, history)
+
     def test_pinch_debounce_requires_confirmed_transition(self):
         pinch = PinchDebouncer(confirm_frames=2)
         self.assertFalse(pinch.update(0.2).started)
@@ -67,7 +95,59 @@ class HandMappingTests(unittest.TestCase):
         self.assertEqual(lost, ())
 
 
+class CreatureAndGameTests(unittest.TestCase):
+    def test_creature_hit_reacts_and_recovers(self):
+        brain = CreatureBrain(name="Buddy")
+        brain.hit((1.0, 0.0), 6.0)
+        self.assertEqual(brain.state, CreatureState.HIT)
+        directive = brain.update((0.0, 0.0, 0.48), (1.0, 0.0, 1.65), 0.1)
+        self.assertEqual(directive.state, CreatureState.HIT)
+        self.assertGreater(directive.velocity[0], 0)
+
+    def test_creature_brain_runner_escapes_close_player(self):
+        brain = CreatureBrain(name="Runner")
+        directive = brain.update((3.0, 3.0, 0.48), (2.0, 3.0, 1.65), 0.1)
+        self.assertEqual(directive.state, CreatureState.ESCAPE)
+        self.assertGreater(directive.velocity[0], 0)
+
+    def test_house_mission_collectibles_and_completion(self):
+        game = HouseGameState(mission_index=1)
+        for index in range(5):
+            self.assertTrue(game.collect_star(f"star-{index}"))
+        self.assertFalse(game.collect_star("star-0"))
+        self.assertEqual(game.score, 500)
+        self.assertEqual(game.mission_index, 2)
+        self.assertEqual(game.mission, "Catch the Runner")
+
+        self.assertTrue(game.catch_runner())
+        self.assertFalse(game.catch_runner())
+
+    def test_throw_and_free_roam_progress(self):
+        game = HouseGameState(mission_index=3)
+        game.record_throw()
+        game.record_throw()
+        game.record_throw()
+        self.assertGreaterEqual(game.throws, 3)
+        self.assertEqual(game.mission_index, 4)
+
+
 class PlayerMovementTests(unittest.TestCase):
+    def test_mouse_look_uses_sensitivity_in_both_axes_and_inverts_y(self):
+        heading, pitch = apply_mouse_look(0.0, 0.0, 10.0, 10.0, 0.2)
+        self.assertAlmostEqual(heading, -2.0)
+        self.assertAlmostEqual(pitch, -2.0)
+        _, inverted_pitch = apply_mouse_look(
+            0.0,
+            0.0,
+            10.0,
+            10.0,
+            0.2,
+            invert_y=True,
+        )
+        self.assertAlmostEqual(inverted_pitch, 2.0)
+        _, clamped_pitch = apply_mouse_look(0.0, 77.0, 0.0, -20.0, 1.0)
+        self.assertEqual(clamped_pitch, 78.0)
+
     def test_wasd_diagonal_movement_is_normalized_and_sprint_scales_speed(self):
         normal = movement_delta(("w", "d"), 0, 1.0)
         sprint = movement_delta(("w", "d", "shift"), 0, 1.0)
@@ -121,6 +201,7 @@ class HouseInteractionTests(unittest.TestCase):
         house._grabbed_side = None
         house._grab_offset = None
         house._grab_history = []
+        house._keyboard_grabbed = False
         house.status = SimpleNamespace(setText=MagicMock())
         return house
 
@@ -221,6 +302,7 @@ class HouseInteractionTests(unittest.TestCase):
 
     def test_virtual_house_mode_requests_return_or_quit(self):
         house = VirtualHouse.__new__(VirtualHouse)
+        house.base = SimpleNamespace(win=None)
         house.exit_requested = False
         house.requested_mode = None
         house.quit_requested = False
@@ -229,9 +311,29 @@ class HouseInteractionTests(unittest.TestCase):
         self.assertEqual(house.requested_mode, "air_mouse")
 
         house.exit_requested = False
+        house.base = SimpleNamespace(win=None)
         house.request_quit()
         self.assertTrue(house.exit_requested)
         self.assertTrue(house.quit_requested)
+
+    def test_pause_releases_mouse_and_resume_restores_capture(self):
+        house = VirtualHouse.__new__(VirtualHouse)
+        window = MagicMock()
+        window.getXSize.return_value = 800
+        window.getYSize.return_value = 600
+        house.base = SimpleNamespace(win=window)
+        house.paused = False
+        house.keys = {"w"}
+        house.pause_overlay = SimpleNamespace(show=MagicMock(), hide=MagicMock())
+
+        house.toggle_pause()
+        self.assertTrue(house.paused)
+        self.assertEqual(house.keys, set())
+        house.pause_overlay.show.assert_called_once()
+        house.resume()
+        self.assertFalse(house.paused)
+        house.pause_overlay.hide.assert_called_once()
+        window.movePointer.assert_called_with(0, 400, 300)
 
 
 class AsyncTrackerTests(unittest.TestCase):
